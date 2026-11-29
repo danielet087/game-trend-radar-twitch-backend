@@ -11,6 +11,7 @@ import os
 
 from radar_backend.state.json_snapshot import write_json
 from radar_backend.adapters.twitch_candidates import REGISTRY_PATH, collect_candidates as collect_twitch
+from radar_backend.adapters.twitch_profiles import fetch_twitch_profiles
 from radar_backend.adapters.twitch_newness import RELEASE_DATES_PATH
 from radar_backend.adapters.twitch_audience import CACHE_PATH
 from radar_backend.adapters.steam_twitch_mapping import normalize_steam_catalog
@@ -29,7 +30,7 @@ def main() -> None:
     # continue to replace the actual collector and local snapshot writer.
     run_collection_job(
         CollectionRequest(**vars(args)), os.environ,
-        collector=collect_twitch, writer=write_json,
+        collector=collect_twitch, writer=write_json, profiler=fetch_twitch_profiles,
     )
 
 

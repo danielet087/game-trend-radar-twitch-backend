@@ -7,9 +7,11 @@ import re
 from typing import Any
 
 # Rewritten every hour and read only by programs: without indentation they are
-# about a third smaller, both as files and after gzip. Other files stay
-# indented so their Git diffs remain readable.
-COMPACT_FILES = frozenset({"twitch_live.json", "twitch_tracking.json", "twitch_steam_mapping.json"})
+# about a third smaller, both as files and after gzip. The Twitch-only game
+# profiles are read whole by a game page. Other files stay indented so their
+# Git diffs remain readable.
+COMPACT_FILES = frozenset({"twitch_live.json", "twitch_tracking.json", "twitch_steam_mapping.json",
+                           "twitch_profiles.json"})
 # Raw day files (data/twitch_history/YYYY-MM-DD.json) live only in the database
 # and the monthly release archives; compact they are about 45% smaller. Only
 # the current day is ever rewritten, and the archive re-packs a day whose bytes

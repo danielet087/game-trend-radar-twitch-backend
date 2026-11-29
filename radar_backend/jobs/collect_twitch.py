@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from radar_backend.adapters.twitch_candidates import collect_candidates as collect_twitch
+from radar_backend.adapters.twitch_profiles import fetch_twitch_profiles
 from radar_backend.domain.collection import CollectionRequest
 from radar_backend.jobs.twitch import run_collection_job
 from radar_backend.jobs.twitch_cli import build_parser
@@ -20,6 +21,7 @@ def main() -> None:
         os.environ,
         collector=collect_twitch,
         writer=write_json,
+        profiler=fetch_twitch_profiles,
     )
 
 
