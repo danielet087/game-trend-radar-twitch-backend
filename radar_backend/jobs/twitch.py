@@ -19,6 +19,7 @@ def run_collection_job(
     writer: Callable[[dict, str], Path],
     input_store: CollectionInputStore | None = None,
     reporter: Callable[..., None] = report_collection,
+    profiler: Callable[..., dict | None] | None = None,
 ) -> Path:
     logging.basicConfig(
         level=logging.INFO,
@@ -39,6 +40,7 @@ def run_collection_job(
         collector=collector,
         run_id=environment.get("GITHUB_RUN_ID", ""),
         run_attempt=environment.get("GITHUB_RUN_ATTEMPT", ""),
+        profiler=profiler,
     )
     path = writer(payload, request.output)
     reporter(payload, request, path, summary_path=environment.get("GITHUB_STEP_SUMMARY"))

@@ -14,6 +14,8 @@ from radar_backend.state import twitch_views_store as views_store
 from radar_backend.state.json_snapshot import write_json
 from radar_backend.state.twitch_series import SERIES_PATH, project_series
 from radar_backend.state.twitch_history_views import VIEW_PATHS, project_history_views
+from radar_backend.state.twitch_profiles import PROFILES_PATH, project_profiles
+from radar_backend.domain.twitch_profiles import PROFILES_KEY
 from radar_backend.adapters.twitch_snapshot import (
     DISCOVERY_PATH, MAPPING_PATH, STATUS_PATH, TRACKING_PATH,
     observation_order, parse_timestamp, store_snapshot, timestamp, validate_snapshot,
@@ -21,7 +23,7 @@ from radar_backend.adapters.twitch_snapshot import (
 
 PUBLICATION_PATHS = (
     "data/twitch_live.json", "data/twitch_history/", SERIES_PATH, *VIEW_PATHS,
-    STATUS_PATH, TRACKING_PATH, MAPPING_PATH, DISCOVERY_PATH,
+    STATUS_PATH, TRACKING_PATH, MAPPING_PATH, DISCOVERY_PATH, PROFILES_PATH,
     # Owned only so each attempt reads the flag from the same database
     # snapshot as everything else; the merge never changes it.
     views_store.FLAG,
@@ -101,7 +103,7 @@ def input_kind(payload: dict[str, Any]) -> str:
 
 def _census(payload: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items()
-            if key not in {"tracking_state", "steam_mapping_state", "steam_discovery_state"}}
+            if key not in {"tracking_state", "steam_mapping_state", "steam_discovery_state", PROFILES_KEY}}
 
 
 def merge_frozen_snapshot(
@@ -153,6 +155,7 @@ def _merge(
     day_path = store_snapshot(deepcopy(payload), frontend)
     project_series(frontend, day_path)
     project_history_views(frontend, day_path)
+    project_profiles(frontend, payload)
     if "collection_schedule" not in payload:
         return
     status_path = frontend / STATUS_PATH

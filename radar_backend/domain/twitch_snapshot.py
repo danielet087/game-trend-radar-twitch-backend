@@ -781,6 +781,8 @@ def latest_observation(
     latest_payload = deepcopy_fn(payload)
     latest_payload.pop("tracking_state", None)
     latest_payload.pop("steam_mapping_state", None)
+    # IGDB profiles of Twitch-only games have their own file (twitch_profiles.json).
+    latest_payload.pop("twitch_profiles_state", None)
     if merged_discovery is not None and "steam_discovery_state" in payload:
         latest_payload["steam_discovery_state"] = merged_discovery
     return latest_payload
