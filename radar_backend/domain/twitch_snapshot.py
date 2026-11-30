@@ -408,6 +408,7 @@ def observed_rows(payload: dict) -> list[dict]:
                     "measurement_started_at",
                     "measurement_finished_at",
                     "filtered_audience",
+                    "largest_stream_viewer_count",
                     "streamer_counts_above_viewers",
                     "audience_regions",
                 )
@@ -648,6 +649,13 @@ def validate_snapshot(
         tiers = row.get("streamer_counts_above_viewers")
         if "streamer_counts_above_viewers" in row and not valid_viewer_tiers(tiers, viewers=viewers, streamers=streamers):
             raise ValueError("Invalid global viewer tiers")
+        if "largest_stream_viewer_count" in row:
+            largest = row["largest_stream_viewer_count"]
+            # One stream cannot hold more than everyone, and the largest
+            # holds at least an even share.
+            if (type(largest) is not int or not 0 <= largest <= viewers
+                    or largest * streamers < viewers):
+                raise ValueError("Invalid largest stream count")
         if "filtered_audience" in row:
             validate_filtered_audience_fn(
                 row["filtered_audience"], viewers=viewers, streamers=streamers
@@ -746,6 +754,7 @@ def history_observation(payload: dict, scheduled: bool, *, observed_rows_fn) -> 
                     for key in (
                         "release_experiment",
                         "filtered_audience",
+                        "largest_stream_viewer_count",
                         "streamer_counts_above_viewers",
                         "audience_regions",
                         "tracking",

@@ -266,6 +266,7 @@ class TwitchSeriesTests(unittest.TestCase):
                        'measurement_finished_at': '2026-09-30T16:09:00Z', 'streamer_counts_above_viewers': [1, 0, 0],
                        'filtered_audience': filtered}
             full = {'game_id': '42', 'game_name': 'Test', 'viewer_count': 120, 'streamer_count': 7,
+                    'largest_stream_viewer_count': 60,
                     'streamer_counts_above_viewers': [2, 1, 0], 'filtered_audience': filtered,
                     'audience_regions': {'zh': chinese, 'ja': {'viewer_count': 5}}}
             days = {'2026-09-30': ('2026-09-30T15:00:00Z', [{'game_id': '42', 'game_name': 'Test', 'viewer_count': 14,
@@ -281,7 +282,10 @@ class TwitchSeriesTests(unittest.TestCase):
             self.assertEqual(october, {'schema_version': 1, 'timezone': 'Asia/Taipei', 'game_id': '42', 'month': '2026-10',
                 'projection': HEAT_PROJECTION, 'hours': {'2026-09-30T16:00:00Z': {
                     'generated_at': '2026-09-30T16:12:00Z', 'viewer_count': 120, 'streamer_count': 7,
+                    # Version 2: the tiers of both regions and the largest stream worldwide.
+                    'largest_stream_viewer_count': 60, 'streamer_counts_above_viewers': [2, 1, 0],
                     'audience_regions': {'zh': {'viewer_count': 30, 'streamer_count': 3, 'largest_stream_viewer_count': 20,
+                                                'streamer_counts_above_viewers': [1, 0, 0],
                                                 'measurement_source': 'helix_language_filter'}}}}})
             self.assertEqual(json.loads((base / '2026-09-heat.json').read_text())['hours'],
                              {'2026-09-30T15:00:00Z': {'generated_at': '2026-09-30T15:12:00Z', 'viewer_count': 14}})
