@@ -81,6 +81,7 @@ def census_metrics(channels, *, counter_type, median_fn):
         "viewer_count": sum(counts),
         "streamer_count": len(counts),
         "median_viewer_count": median_fn(counts) if counts else None,
+        "largest_stream_viewer_count": max(counts, default=0),
         "streamer_counts_above_viewers": streamer_counts_above_viewers(counts),
         "language_streamers": dict(languages.most_common()),
         "audience_regions": {"zh": chinese_metrics(chinese, median_fn=median_fn)},

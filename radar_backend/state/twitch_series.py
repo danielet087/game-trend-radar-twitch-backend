@@ -22,12 +22,16 @@ SERIES_PATH = "data/twitch_series/"
 # src/features/twitch/stream-heat-model.js, through seriesRows and forRegion).
 # Each month gets a heat file beside it with just those fields, about a fifth
 # of the month's bytes; the page falls back to the month when the file is
-# missing. Change HEAT_PROJECTION together with the frontend's check whenever
-# the field list changes.
-HEAT_PROJECTION = "stream_heat_v1"
+# missing. Version 2 adds the channels above each viewer tier for both regions
+# and the largest stream worldwide, for ranking the list by where a channel
+# would stand. Change HEAT_PROJECTION together with the frontend's check
+# whenever the field list changes.
+HEAT_PROJECTION = "stream_heat_v2"
 HEAT_SUFFIX = "-heat.json"
-HEAT_FIELDS = ("generated_at", "viewer_count", "streamer_count")
-HEAT_REGION_FIELDS = ("viewer_count", "streamer_count", "largest_stream_viewer_count", "measurement_source")
+HEAT_FIELDS = ("generated_at", "viewer_count", "streamer_count", "largest_stream_viewer_count",
+               "streamer_counts_above_viewers")
+HEAT_REGION_FIELDS = ("viewer_count", "streamer_count", "largest_stream_viewer_count",
+                      "streamer_counts_above_viewers", "measurement_source")
 
 
 def _time(value):
@@ -317,7 +321,8 @@ idempotent, including a category removed from a replacement census.
                     continue
                 rows[game_id] = {"generated_at": finished, **{
                     name: game[name] for name in ("viewer_count", "streamer_count", "filtered_audience",
-                                                  "streamer_counts_above_viewers", "audience_regions") if name in game
+                                                  "largest_stream_viewer_count", "streamer_counts_above_viewers",
+                                                  "audience_regions") if name in game
                 }}
                 if game_id not in metadata or key >= metadata[game_id][0]:
                     metadata[game_id] = (key, str(game.get("game_name") or game_id), game.get("box_art_url"))
