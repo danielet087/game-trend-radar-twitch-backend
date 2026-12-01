@@ -447,6 +447,29 @@ def test_asmr_music_skip_metadata_streams_and_followers_without_hiding_later_gam
         assert "viewer_count" not in row and "filtered_audience" not in row
 
 
+def test_categories_the_owner_does_not_watch_are_not_collected(tmp_path, monkeypatch):
+    # Counter-Strike and Art (2026-12-01): no release lookup, stream page or follower count.
+    client = FakeClient([
+        ("games/top", page([game("32399", "101"), game("509660"), game(3, "103")])),
+        ("streams", page([stream(3, 30, 8000)])),
+    ])
+    batches = stub_hints(monkeypatch, {"101": timestamp(NOW), "103": timestamp(NOW)})
+    looked_up = []
+    monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
+    result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
+                                registry_path=registry(tmp_path), include_filtered_audience=True,
+                                followers_cache_path=tmp_path / "followers.json")
+    assert batches == [["103"]]
+    assert [params["game_id"] for endpoint, params in client.calls if endpoint == "streams"] == ["3"]
+    assert looked_up == ["30"]
+    assert [row["game_id"] for row in result["candidate_games"]] == ["3"]
+    assert {row["game_id"]: row["reason"] for row in result["excluded_games"]} == {
+        "32399": "not_collected", "509660": "not_collected"}
+    for row in result["excluded_games"]:
+        assert row["metrics_collected"] is False and "viewer_count" not in row
+    assert "32399" not in result["pending_verification"] and "509660" not in result["pending_verification"]
+
+
 def test_igdb_miss_skips_all_stream_pages_and_follower_lookups(tmp_path, monkeypatch):
     client = FakeClient([
         ("games/top", page([game(1, "101"), game(2, "102"), game(3, "103"), game(4, "104")])),

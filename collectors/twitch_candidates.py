@@ -220,6 +220,7 @@ def collect_candidates(
         reconcile_tracking_entry=reconcile_tracking_entry,
         timestamp=timestamp,
         non_game_ids=NON_GAME_IDS,
+        not_collected_ids=_rules.NOT_COLLECTED_IDS,
         release_hints=release_hints,
         verification_for=verification_for,
         category_metrics=category_metrics,

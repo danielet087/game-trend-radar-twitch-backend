@@ -167,11 +167,13 @@ def collect_candidates(
     parse_timestamp,
     discovery_callback,
     incomplete_error,
+    not_collected_ids=None,
 ) -> dict[str, Any]:
     collection_started = monotonic()
     if not math_module.isfinite(max_collection_seconds) or max_collection_seconds <= 0:
         raise ValueError("Collection time budget must be positive and finite")
     deadline = collection_started + max_collection_seconds
+    not_collected_ids = not_collected_ids or {}
     if (
         min(min_viewers, max_category_pages, max_stream_pages, max_api_calls) < 1
         or not 1 <= category_page_size <= 100
@@ -291,6 +293,7 @@ def collect_candidates(
                 for game in games
                 if (
                     str(game["id"]) not in non_game_ids
+                    and str(game["id"]) not in not_collected_ids
                     and str(game.get("igdb_id") or "").isdigit()
                     and str(game["igdb_id"]) not in requested_igdb_ids
                 )
@@ -329,9 +332,9 @@ def collect_candidates(
             # An ended game waiting for a launch is measured again: the
             # threshold brings it back without fresh newness evidence.
             awaiting = awaiting_launch(tracked_entry)
-            if game_id not in non_game_ids:
+            if game_id not in non_game_ids and game_id not in not_collected_ids:
                 igdb_predictions[game_id] = prediction
-            if game_id in non_game_ids or (
+            if game_id in non_game_ids or game_id in not_collected_ids or (
                 verification["status"] == "not_new" and (not already_tracking) and not awaiting
             ):
                 candidates_by_id.pop(game_id, None)
@@ -342,7 +345,8 @@ def collect_candidates(
                     "game_name": game["name"],
                     "igdb_id": game.get("igdb_id") or None,
                     "reason": (
-                        "non_game_category" if game_id in non_game_ids else "observed_not_new"
+                        "non_game_category" if game_id in non_game_ids
+                        else "not_collected" if game_id in not_collected_ids else "observed_not_new"
                     ),
                     "verification": verification,
                     "metrics_collected": False,
@@ -542,7 +546,7 @@ def collect_candidates(
             languages = scan_codes(channels_by_game)
             sampled, language_coverage = scan_languages(chinese_reader, languages, 6)
             blocked = (set(tracking["games"]) | candidates_by_id.keys()
-                       | excluded_by_id.keys() | non_game_ids.keys())
+                       | excluded_by_id.keys() | non_game_ids.keys() | not_collected_ids.keys())
             shortlist = discovery_shortlist(sampled, blocked)
             chinese_report.update(
                 status="scanned" if language_coverage["zh"] in {"complete", "page_limit"} else "partial",
