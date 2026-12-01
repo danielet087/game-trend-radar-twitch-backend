@@ -19,6 +19,19 @@ NON_GAME_IDS = {
     "26936": "Music",
 }
 
+# Categories over the threshold that the owner does not watch: old games with
+# no release date to rule them out, and non-game categories (2026-12-01). They
+# are skipped before any stream page, release lookup or follower count, and
+# kept out of the snapshot's candidates, like the non-game categories above.
+NOT_COLLECTED_IDS = {
+    "32399": "Counter-Strike",
+    "2132205352": "Deadlock",
+    "29595": "Dota 2",
+    "499973": "Always On",
+    "498566": "Slots",
+    "509660": "Art",
+}
+
 
 def validate_verifications(
     payload, *, parse_timestamp, timedelta_type
