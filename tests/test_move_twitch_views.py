@@ -137,12 +137,12 @@ def test_the_move_through_the_real_database_bridge(database, repository, monkeyp
     assert not any(views.is_view(path) for path in tracked(remote)) and views.FLAG in tracked(remote)
 
     # A primary run rebuilds a view the database lost and writes only there.
-    compact = "data/twitch_history_compact/2026-09-29.json"
-    lost = stored(database)[compact]
-    views.delete([compact], base_generation=views.read(())[0]["generation"], payload_revision="5" * 64)
+    closing = "data/twitch_history_close/2026-09-29.json"
+    lost = stored(database)[closing]
+    views.delete([closing], base_generation=views.read(())[0]["generation"], payload_revision="5" * 64)
     publish_snapshot(durable_payload(), bridged())
     assert "TWITCH_VIEWS primary status=written" in capsys.readouterr().out
-    assert stored(database)[compact] == lost and set(stored(database)) == held
+    assert stored(database)[closing] == lost and set(stored(database)) == held
     assert frontend_views() == set() and not any(views.is_view(path) for path in tracked(remote))
 
     back = []

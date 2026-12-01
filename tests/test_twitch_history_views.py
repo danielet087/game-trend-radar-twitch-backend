@@ -1,10 +1,10 @@
-"""Compact and closing views must show exactly what the raw day files show."""
+"""The closing view must show exactly what the raw day files show."""
 import json
 
 import pytest
 
 from radar_backend.state.twitch_history_views import (
-    CLOSE_PATH, COMPACT_GAME_FIELDS, COMPACT_PATH, HISTORY_PATH, closing_hour, project_history_views,
+    CLOSE_PATH, COMPACT_PATH, HISTORY_PATH, closing_hour, project_history_views,
 )
 
 
@@ -38,25 +38,23 @@ def view(root, base, day):
     return json.loads((root / base / f"{day}.json").read_text())
 
 
-def test_compact_view_keeps_every_hour_with_only_chart_fields(tmp_path):
-    day_path = write_day(tmp_path, "2026-11-15", {
-        "2026-11-14T16:00:00Z": hour("2026-11-14T16:20:00Z", game("1", observation_status="retained"),
-                                     started="2026-11-14T16:05:00Z"),
-        "2026-11-14T17:00:00Z": hour("2026-11-14T17:20:00Z", game("2", observation_freshness="stale")),
-        "2026-11-14T18:00:00Z": {"generated_at": "2026-11-14T18:20:00Z", "games": "invalid"},
-    })
+def test_the_compact_view_is_no_longer_written_and_its_last_days_age_out(tmp_path):
+    # No page reads it since the old Twitch page left (2026-12-01).
+    held = {}
+    for day in ("2026-11-29", "2026-11-30", "2026-12-01"):
+        path = tmp_path / COMPACT_PATH / f"{day}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schema_version": 1}\n')
+        held[day] = path
+    day_path = write_day(tmp_path, "2026-12-02", {"2026-12-01T16:00:00Z": hour("2026-12-01T16:20:00Z")})
     project_history_views(tmp_path, day_path)
-    compact = view(tmp_path, COMPACT_PATH, "2026-11-15")
-    assert compact["view"] == "compact" and compact["date"] == "2026-11-15"
-    assert list(compact["hours"]) == ["2026-11-14T16:00:00Z", "2026-11-14T17:00:00Z"]
-    first = compact["hours"]["2026-11-14T16:00:00Z"]
-    assert set(first) == {"generated_at", "collection_started_at", "collection_schedule", "games"}
-    assert first["games"] == [{key: game("1", observation_status="retained")[key]
-                               for key in COMPACT_GAME_FIELDS if key in game("1", observation_status="retained")}]
-    assert "tracking" not in json.dumps(compact)
-    assert compact["hours"]["2026-11-14T17:00:00Z"]["games"][0]["observation_freshness"] == "stale"
-    raw = (tmp_path / COMPACT_PATH / "2026-11-15.json").read_text()
-    assert raw.endswith("}\n") and "\n" not in raw[:-1]
+    assert not (tmp_path / COMPACT_PATH / "2026-12-02.json").exists()
+    assert sorted(path.stem for path in (tmp_path / COMPACT_PATH).glob("*.json")) == ["2026-11-30", "2026-12-01"]
+    assert (tmp_path / CLOSE_PATH / "2026-12-02.json").exists()
+    # Two days later the window has passed them all.
+    day_path = write_day(tmp_path, "2026-12-04", {"2026-12-03T16:00:00Z": hour("2026-12-03T16:20:00Z")})
+    project_history_views(tmp_path, day_path)
+    assert list((tmp_path / COMPACT_PATH).glob("*.json")) == []
 
 
 def test_close_view_matches_the_page_end_of_day_choice(tmp_path):
@@ -93,9 +91,6 @@ def test_views_never_lose_hours_to_a_smaller_day_file(tmp_path):
     project_history_views(tmp_path, day_path)
     write_day(tmp_path, "2026-11-15", {"2026-11-15T13:00:00Z": hour("2026-11-15T13:30:00Z", game("1", viewers=7777))})
     project_history_views(tmp_path, day_path)
-    compact = view(tmp_path, COMPACT_PATH, "2026-11-15")
-    assert set(compact["hours"]) == set(full)
-    assert compact["hours"]["2026-11-15T13:00:00Z"]["games"][0]["viewer_count"] == 7777
     closing = view(tmp_path, CLOSE_PATH, "2026-11-15")
     assert closing["hours"]["2026-11-15T14:00:00Z"]["games"][0]["viewer_count"] == 9000
     # A newer census for the same closing hour replaces the held one.
@@ -104,33 +99,24 @@ def test_views_never_lose_hours_to_a_smaller_day_file(tmp_path):
     assert view(tmp_path, CLOSE_PATH, "2026-11-15")["hours"]["2026-11-15T14:00:00Z"]["games"][0]["viewer_count"] == 9100
 
 
-def test_backfill_keeps_compact_window_and_closes_every_day(tmp_path):
+def test_backfill_closes_every_day_and_changes_nothing_when_repeated(tmp_path):
     days = ["2026-11-10", "2026-11-12", "2026-11-13", "2026-11-14"]
     for day in days:
         write_day(tmp_path, day, {f"{day}T01:00:00Z": hour(f"{day}T01:10:00Z")})
-    stale = tmp_path / COMPACT_PATH / "2026-11-11.json"
-    stale.parent.mkdir(parents=True)
-    stale.write_text('{"schema_version": 1}\n')
     project_history_views(tmp_path)
     assert sorted(path.stem for path in (tmp_path / CLOSE_PATH).glob("*.json")) == days
-    assert sorted(path.stem for path in (tmp_path / COMPACT_PATH).glob("*.json")) == days[1:]
+    assert not (tmp_path / COMPACT_PATH).exists()
     snapshot = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
     project_history_views(tmp_path)
     assert snapshot == {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
-    # A new day moves the window and fills nothing older than it.
-    day_path = write_day(tmp_path, "2026-11-15", {"2026-11-15T01:00:00Z": hour("2026-11-15T01:10:00Z")})
-    project_history_views(tmp_path, day_path)
-    assert sorted(path.stem for path in (tmp_path / COMPACT_PATH).glob("*.json")) == ["2026-11-13", "2026-11-14", "2026-11-15"]
 
 
 def test_malformed_view_is_rebuilt_from_raw_and_bad_paths_are_rejected(tmp_path):
     day_path = write_day(tmp_path, "2026-11-15", {"2026-11-15T01:00:00Z": hour("2026-11-15T01:10:00Z")})
-    for base in (COMPACT_PATH, CLOSE_PATH):
-        path = tmp_path / base / "2026-11-15.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"schema_version": 1, "date": "2026-11-14", "timezone": "Asia/Taipei", "hours": {}}\n')
+    path = tmp_path / CLOSE_PATH / "2026-11-15.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"schema_version": 1, "date": "2026-11-14", "timezone": "Asia/Taipei", "hours": {}}\n')
     project_history_views(tmp_path, day_path)
-    assert list(view(tmp_path, COMPACT_PATH, "2026-11-15")["hours"]) == ["2026-11-15T01:00:00Z"]
     assert list(view(tmp_path, CLOSE_PATH, "2026-11-15")["hours"]) == ["2026-11-15T01:00:00Z"]
     with pytest.raises(ValueError):
         project_history_views(tmp_path, "data/twitch_series/2026-11-15.json")
