@@ -107,13 +107,17 @@ def test_cache_conflicts_are_bounded_and_database_failure_is_not_a_cache_warning
 
 
 def test_production_workflows_gate_cutover_and_pass_database_env_only_to_runtime():
-    root = Path(__file__).resolve().parents[1]
-    for name in ("collect.yml", "collect-nintendo.yml"):
-        text = (root / ".github/workflows" / name).read_text()
-        assert "if: vars.RADAR_DATABASE_MIGRATION_PAUSE != '1'" in text
-        assert "RADAR_DATABASE_PRIMARY: ${{ vars.RADAR_DATABASE_PRIMARY || '0' }}" in text
-        assert "TURSO_DATABASE_URL" in text and "TURSO_AUTH_TOKEN" in text
-    assert "python -m scripts.load_state --output input/nintendo_master.json" in (root / ".github/workflows/collect-nintendo.yml").read_text()
+    text = (Path(__file__).resolve().parents[1] / ".github/workflows/collect.yml").read_text()
+    assert "if: vars.RADAR_DATABASE_MIGRATION_PAUSE != '1'" in text
+    assert "RADAR_DATABASE_PRIMARY: ${{ vars.RADAR_DATABASE_PRIMARY || '0' }}" in text
+    assert "TURSO_DATABASE_URL" in text and "TURSO_AUTH_TOKEN" in text
+
+
+def test_igdb_workflow_reads_and_publishes_only_the_database():
+    text = (Path(__file__).resolve().parents[1] / ".github/workflows/collect-nintendo.yml").read_text()
+    assert "TURSO_DATABASE_URL" in text and "TURSO_AUTH_TOKEN" in text
+    assert "FRONTEND_REPO_TOKEN" not in text and "RADAR_DATABASE" not in text
+    assert "python -m scripts.load_state --output input/nintendo_master.json" in text
 
 
 def test_cache_round_trip_uses_real_sqlite_primary_and_has_no_git_delivery(tmp_path, monkeypatch):
