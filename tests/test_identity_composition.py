@@ -44,7 +44,7 @@ for name in ('radar_backend.jobs.collect_twitch', 'radar_backend.jobs.load_front
              'radar_backend.adapters.twitch_steam_website_identity',
              'radar_backend.adapters.twitch_snapshot', 'radar_backend.publication.twitch',
              'scripts.update_twitch', 'scripts.reconcile_steam_metadata',
-             'scripts.recover_twitch_tracking', 'scripts.import_twitch_release_dates',
+             'scripts.import_twitch_release_dates',
              'scripts.probe_igdb_hypes'):
     importlib.import_module(name)
 from radar_backend.adapters import twitch_candidates, steam_twitch_mapping, twitch_steam_discovery

@@ -71,7 +71,7 @@ sys.meta_path.insert(0, BlockMigrated())
 for name in ('radar_backend.jobs.collect_twitch', 'radar_backend.jobs.load_frontend_inputs',
              'radar_backend.adapters.frontend_inputs', 'radar_backend.publication.twitch',
              'scripts.update_twitch', 'scripts.store_twitch_snapshot',
-             'scripts.recover_twitch_tracking', 'scripts.reconcile_steam_metadata',
+             'scripts.reconcile_steam_metadata',
              'scripts.import_twitch_release_dates', 'scripts.probe_igdb_hypes'):
     importlib.import_module(name)
 from radar_backend.jobs import collect_twitch, load_frontend_inputs

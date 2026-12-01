@@ -68,12 +68,6 @@ Helix 暫缺 IGDB ID 時，反向查詢可改用 IGDB 官方 Twitch 外部來源
 
 排程收集前先下載前端同一個不可變 Git 版本的追蹤名單、Steam 公開清單及 ID 對照。追蹤名單或 Steam 清單缺少、讀取失敗或格式損毀時停止收集，不用空資料覆蓋既有收錄；ID 對照在首次部署可尚未存在，已存在而損毀則停止。追蹤狀態、對照、latest、逐時歷史及成功紀錄一同發布；遇到並行更新保留來源聯集、較新的狀態及最早的收錄依據。
 
-歷史補回使用已保存的人數與日期證據重播首次收錄條件；舊 IGDB 14 天快照可依原始日期補算 30 天資格，但不改寫舊快照的命中結果、原始量測時間或逐時數值。前端將尚未重新量測的恢復項目標示為上次觀測，不混入目前總數。
-
-```bash
-python -m scripts.recover_twitch_tracking /path/to/frontend --output recovered_tracking.json --source-commit FRONTEND_COMMIT
-```
-
 ### 直接觀察紀錄
 
 `data/twitch_category_verification.json` 保存直接在 Twitch 目錄看見的標記結果。每筆包含 `status`、`observed_at`、`expires_at`、`source` 與 `source_url`，有效期最多 24 小時，過期即回到待驗證。
