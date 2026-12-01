@@ -1,13 +1,14 @@
-"""Small public views derived from the raw Twitch daily history.
+"""A small public view derived from the raw Twitch daily history.
 
-Raw day files under data/twitch_history/ remain the authority. Two views let
-pages download only what they display:
+Raw day files under data/twitch_history/ remain the authority.
+data/twitch_history_close/<day>.json keeps the last usable hour of each day:
+the census the stream-planning page replays for a past date.
 
-* data/twitch_history_compact/<day>.json keeps every hour with just the fields
-  the 24-hour chart reads, in the raw file's shape. Only the newest
-  COMPACT_DAYS Taipei days are kept, because the chart never reads further back.
-* data/twitch_history_close/<day>.json keeps the last usable hour of each day:
-  the census the stream-planning page replays for a past date.
+data/twitch_history_compact/ held the newest COMPACT_DAYS days for the old
+Twitch page's 24-hour chart. That page left on 2026-11-29 and no page reads the
+view, so it is no longer written (2026-12-01, the owner: 「確認真的沒有使用就停掉」).
+Its last days leave the window as they always did, by 2026-12-04; then the
+window and COMPACT_PATH can go.
 
 A view is merged, never rebuilt from a smaller day file, so a day file that was
 recreated with fewer hours cannot erase an hour a view already holds.
@@ -24,10 +25,6 @@ COMPACT_PATH = "data/twitch_history_compact/"
 CLOSE_PATH = "data/twitch_history_close/"
 VIEW_PATHS = (COMPACT_PATH, CLOSE_PATH)
 COMPACT_DAYS = 3
-COMPACT_GAME_FIELDS = (
-    "game_id", "viewer_count", "streamer_count", "median_viewer_count",
-    "filtered_audience", "audience_regions", "observation_status", "observation_freshness",
-)
 TAIPEI = timezone(timedelta(hours=8))
 HOUR_MS = 3_600_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -123,21 +120,6 @@ def _view(day, kind, hours):
     return {"schema_version": 1, "date": day, "timezone": "Asia/Taipei", "view": kind, "hours": hours}
 
 
-def compact_hour(entry):
-    view = {key: entry[key] for key in ("generated_at", "collection_started_at", "collection_schedule")
-            if key in entry}
-    view["games"] = [{key: game[key] for key in COMPACT_GAME_FIELDS if key in game}
-                     for game in entry["games"] if isinstance(game, dict)]
-    return view
-
-
-def compact_view(existing, daily):
-    hours = dict(existing["hours"]) if existing else {}
-    hours.update({key: compact_hour(entry) for key, entry in daily["hours"].items()
-                  if isinstance(entry, dict) and isinstance(entry.get("games"), list)})
-    return _view(daily["date"], "compact", hours)
-
-
 def close_view(existing, daily):
     candidate = closing_hour(daily)
     held = closing_hour(existing) if existing else None
@@ -156,26 +138,21 @@ def _touched_day(day_path):
 
 
 def project_history_views(frontend: Path, day_path: str | None = None) -> None:
-    """Update the views of one changed day, or of every raw day when backfilling."""
+    """Update the closing view of one changed day, or of every raw day when backfilling."""
     raw_root = frontend / HISTORY_PATH
     days = sorted(path.stem for path in raw_root.glob("*.json") if _DAY.fullmatch(path.stem))
     if not days:
         return
-    first_compact = (date.fromisoformat(days[-1]) - timedelta(days=COMPACT_DAYS - 1)).isoformat()
     touched = days if day_path is None else [_touched_day(day_path)]
-    compact_root, close_root = frontend / COMPACT_PATH, frontend / CLOSE_PATH
+    close_root = frontend / CLOSE_PATH
     for day in touched:
         daily = _raw_day(raw_root / f"{day}.json")
         closing = close_view(_existing(close_root / f"{day}.json"), daily)
         if closing is not None:
             _write(close_root / f"{day}.json", closing)
-        if day >= first_compact:
-            _write(compact_root / f"{day}.json", compact_view(_existing(compact_root / f"{day}.json"), daily))
-    # A new window may start with a day that has no compact file yet.
-    for day in days:
-        target = compact_root / f"{day}.json"
-        if day >= first_compact and not target.exists():
-            _write(target, compact_view(None, _raw_day(raw_root / f"{day}.json")))
+    # The compact view is no longer written; its last days leave the window as before.
+    first_compact = (date.fromisoformat(days[-1]) - timedelta(days=COMPACT_DAYS - 1)).isoformat()
+    compact_root = frontend / COMPACT_PATH
     if compact_root.exists():
         for path in compact_root.glob("*.json"):
             if _DAY.fullmatch(path.stem) and path.stem < first_compact:

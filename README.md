@@ -159,7 +159,7 @@ Helix 的直播語言不等於主播所在地。目前提供 `language_streamers
 | `data/twitch_tracking.json` | 持續追蹤狀態、首次收錄依據與最後觀測；退出後仍保留紀錄 |
 | `data/twitch_steam_mapping.json` | Steam／IGDB／Twitch ID 對照、Steam 補充資訊與待配對狀態 |
 | `data/twitch_history/YYYY-MM-DD.json` | 以台灣日期分檔、以 UTC 小時為索引的人數歷史；網站只保留最新 3 個台灣日期，更早的完整原始檔在 Releases `twitch-history-YYYY-MM` |
-| `data/twitch_history_compact/YYYY-MM-DD.json` | 同一份歷史只留 24 小時圖表讀取的欄位（約原檔 1/10），只保留最新 3 個台灣日期 |
+| `data/twitch_history_compact/YYYY-MM-DD.json` | 舊 Twitch 頁的 24 小時圖表用（只留圖表欄位、最新 3 個台灣日期）。舊頁 11-29 併入開台選題後沒有頁面讀，2026-12-01 起不再寫；剩下的檔照原本的 3 天輪替，12-04 前移除 |
 | `data/twitch_history_close/YYYY-MM-DD.json` | 當天最後一個有效小時的完整快照，供開台選題重播過去日期 |
 | `data/twitch_collection_status.json` | 與 latest/history 同 commit 發布的小型成功紀錄，供外部監控及防重複檢查 |
 
