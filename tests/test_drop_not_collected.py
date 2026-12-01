@@ -45,10 +45,24 @@ def test_files_it_cannot_reproduce_or_fully_clean_are_refused():
     with pytest.raises(ValueError, match="layout"):
         strip(wide)
     value = json.loads(view(["7"]))
-    value["hours"]["2026-11-30T15:00:00Z"]["chinese_discovery"] = {"blocked": ["2132205352"]}
+    value["hours"]["2026-11-30T15:00:00Z"]["note"] = "2132205352"
     raw = (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
-    with pytest.raises(ValueError, match="chinese_discovery/blocked"):
+    with pytest.raises(ValueError, match="/note"):
         strip(raw)
+
+
+def test_the_chinese_discovery_lists_lose_the_six_too():
+    value = json.loads(view(["7", "32399"]))
+    hour = value["hours"]["2026-11-30T15:00:00Z"]
+    hour["chinese_discovery"] = {"shortlisted_game_ids": ["7", "29595"], "awaiting_release_evidence": ["29595"],
+                                 "audit": {"games": [{"game_id": "32399", "census_channels": 3}, {"game_id": "7"}], "languages": {"zh": 1}}}
+    raw = (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    new, removed = strip(raw)
+    assert removed == Counter({"32399": 1, "other": 3})
+    clean = json.loads(new)["hours"]["2026-11-30T15:00:00Z"]
+    assert clean["games"] == [{"game_id": "7"}]
+    assert clean["chinese_discovery"] == {"shortlisted_game_ids": ["7"], "awaiting_release_evidence": [],
+                                          "audit": {"games": [{"game_id": "7"}], "languages": {"zh": 1}}}
 
 
 def test_the_views_source_is_rewritten_with_a_compare_and_swap(tmp_path, monkeypatch):

@@ -79,24 +79,45 @@ def mentions(value, path: str = "") -> Counter:
     return found
 
 
+def _named_by(item) -> str | None:
+    """The ID a list item stands for: a bare ID, or an entry's game_id."""
+    key = item if isinstance(item, str) else item.get("game_id") if isinstance(item, dict) else None
+    return str(key) if key is not None and str(key) in SIX else None
+
+
+def prune(value) -> int:
+    """Drop every other list item and key naming one of the six (the Chinese
+    discovery's ID lists and audit entries); how many went."""
+    gone = 0
+    if isinstance(value, dict):
+        for key in [key for key in value if key in SIX]:
+            del value[key]
+            gone += 1
+        for item in value.values():
+            gone += prune(item)
+    elif isinstance(value, list):
+        kept = [item for item in value if _named_by(item) is None]
+        gone += len(value) - len(kept)
+        value[:] = kept
+        for item in kept:
+            gone += prune(item)
+    return gone
+
+
 def strip(raw: bytes) -> tuple[bytes | None, Counter]:
-    """The file without the six's hourly entries (None when nothing changes) and what left."""
+    """The file without the six (None when nothing changes): their hourly
+    entries counted per ID, every other mention under "other"."""
     value = json.loads(raw)
     layout = layout_of(raw, value)
     removed = Counter()
     hours = value.get("hours") if isinstance(value, dict) else None
     for entry in hours.values() if isinstance(hours, dict) else ():
         games = entry.get("games") if isinstance(entry, dict) else None
-        if not isinstance(games, list):
-            continue
-        kept = []
-        for game in games:
-            if isinstance(game, dict) and str(game.get("game_id")) in SIX:
-                removed[str(game["game_id"])] += 1
-            else:
-                kept.append(game)
-        if len(kept) != len(games):
-            entry["games"] = kept
+        if isinstance(games, list):
+            removed.update(key for key in map(_named_by, games) if key)
+    other = prune(value) - sum(removed.values())
+    if other:
+        removed["other"] = other
     left = mentions(value)
     if left:
         raise ValueError("still names the six at " + ", ".join(sorted(left)))
@@ -104,7 +125,8 @@ def strip(raw: bytes) -> tuple[bytes | None, Counter]:
 
 
 def _named(counter: Counter) -> dict:
-    return {f"{NOT_COLLECTED_IDS.get(key, key)} ({key})": count for key, count in sorted(counter.items())}
+    return {("其他提到的地方" if key == "other" else f"{NOT_COLLECTED_IDS[key]} ({key})"): count
+            for key, count in sorted(counter.items())}
 
 
 def drop_site(*, apply: bool, revision: str | None) -> dict:
