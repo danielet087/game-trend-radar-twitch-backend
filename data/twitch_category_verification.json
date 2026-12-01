@@ -38,24 +38,6 @@
       "expires_at": "2026-09-29T16:11:31Z",
       "badge_text": null
     },
-    "29595": {
-      "name": "Dota 2",
-      "status": "not_new",
-      "source": "twitch_directory_dom",
-      "source_url": "https://www.twitch.tv/directory?sort=VIEWER_COUNT",
-      "observed_at": "2026-09-28T16:11:31Z",
-      "expires_at": "2026-09-29T16:11:31Z",
-      "badge_text": null
-    },
-    "32399": {
-      "name": "Counter-Strike",
-      "status": "not_new",
-      "source": "twitch_directory_dom",
-      "source_url": "https://www.twitch.tv/directory?sort=VIEWER_COUNT",
-      "observed_at": "2026-09-28T16:11:31Z",
-      "expires_at": "2026-09-29T16:11:31Z",
-      "badge_text": null
-    },
     "32982": {
       "name": "Grand Theft Auto V",
       "status": "not_new",
@@ -103,24 +85,6 @@
     },
     "491931": {
       "name": "Escape from Tarkov",
-      "status": "not_new",
-      "source": "twitch_directory_dom",
-      "source_url": "https://www.twitch.tv/directory?sort=VIEWER_COUNT",
-      "observed_at": "2026-09-28T16:11:31Z",
-      "expires_at": "2026-09-29T16:11:31Z",
-      "badge_text": null
-    },
-    "498566": {
-      "name": "Slots",
-      "status": "not_new",
-      "source": "twitch_directory_dom",
-      "source_url": "https://www.twitch.tv/directory?sort=VIEWER_COUNT",
-      "observed_at": "2026-09-28T16:11:31Z",
-      "expires_at": "2026-09-29T16:11:31Z",
-      "badge_text": null
-    },
-    "499973": {
-      "name": "Always On",
       "status": "not_new",
       "source": "twitch_directory_dom",
       "source_url": "https://www.twitch.tv/directory?sort=VIEWER_COUNT",
