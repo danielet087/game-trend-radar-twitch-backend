@@ -5,7 +5,8 @@ Delete this script, its test and its workflow once the data is clean.
 * scan: list every remaining mention of the six in the Twitch-related database
   sources. Read only.
 * site: remove the six from every hour of the raw day files, closing views and
-  compact views in the database-only Twitch views source, written back with a
+  compact views in the database-only Twitch views source, and delete their own
+  series files (left from September and October), written back with a
   compare-and-swap on the generation that was read.
 * releases: remove the six from the archived raw days (twitch-history-YYYY-MM).
   A rewritten day goes up under a temporary name and is checked before it
@@ -110,9 +111,13 @@ def drop_site(*, apply: bool, revision: str | None) -> dict:
     from radar_core.storage.sql import StorageError
     from radar_backend.state import twitch_views_store as views
     from radar_backend.state.twitch_history_views import CLOSE_PATH, COMPACT_PATH, HISTORY_PATH
+    from radar_backend.state.twitch_series import SERIES_PATH
 
     for attempt in range(1, views.CAS_ATTEMPTS + 1):
         head, files = views.read((HISTORY_PATH, CLOSE_PATH, COMPACT_PATH))
+        # Their own series files go whole; the index never listed them.
+        deleted = sorted(path for path in head["manifest"] if views.is_view(path)
+                         and any(path.startswith(f"{SERIES_PATH}{key}/") for key in SIX))
         changed, removed, refused = {}, Counter(), {}
         before = after = 0
         for path, raw in sorted(files.items()):
@@ -125,19 +130,19 @@ def drop_site(*, apply: bool, revision: str | None) -> dict:
                 changed[path] = new
                 removed += gone
                 before, after = before + len(raw), after + len(new)
-        report = {"generation": head["generation"], "files": len(files), "changed": sorted(changed),
+        report = {"generation": head["generation"], "files": len(files), "changed": sorted(changed), "deleted": deleted,
                   "removed": _named(removed), "bytes_before": before, "bytes_after": after, "refused": refused}
-        if not apply or refused or not changed:
+        if not apply or refused or not (changed or deleted):
             return report
         try:
-            receipt = views._write(changed, [], base_generation=head["generation"], payload_revision=revision)
+            receipt = views._write(changed, deleted, base_generation=head["generation"], payload_revision=revision)
         except StorageError as error:
             if error.code == "STALE_GENERATION" and attempt < views.CAS_ATTEMPTS:
                 continue  # Plan again from the newer generation.
             raise
-        _, back = views.read(tuple(changed))
-        if any(back.get(path) != raw for path, raw in changed.items()):
-            raise RuntimeError("The views source does not hold the bytes that were written")
+        head, back = views.read(tuple(changed))
+        if any(back.get(path) != raw for path, raw in changed.items()) or any(path in head["manifest"] for path in deleted):
+            raise RuntimeError("The views source does not hold what was written")
         return {**report, "written": True, "generation": receipt.get("generation")}
     raise StorageError("STALE_GENERATION", "The views source kept changing during the removal.")
 
@@ -293,7 +298,8 @@ def _summary(target: str, report: dict, apply: bool) -> str:
     removed = "、".join(f"{name} {count} 筆" for name, count in report["removed"].items()) or "沒有"
     if target == "site":
         text = (f"{verb} {len(report['changed'])} 個檔案裡的資料（{removed}），"
-                f"{report['bytes_before'] / 1e6:.1f} MB → {report['bytes_after'] / 1e6:.1f} MB。")
+                f"{report['bytes_before'] / 1e6:.1f} MB → {report['bytes_after'] / 1e6:.1f} MB；"
+                f"整個刪掉 {len(report['deleted'])} 個它們自己的系列檔。")
     else:
         days = sum(len(month["changed"]) for month in report["months"].values())
         before = sum(month["gzip_before"] for month in report["months"].values())

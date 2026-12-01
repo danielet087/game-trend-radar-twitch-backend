@@ -55,7 +55,8 @@ def test_the_views_source_is_rewritten_with_a_compare_and_swap(tmp_path, monkeyp
 
     series = (json.dumps({"game_id": "1", "points": []}) + "\n").encode()
     seed = {f"{HISTORY_PATH}{DAY}.json": raw_day([["1", "32399"], ["1"]]), f"{CLOSE_PATH}{DAY}.json": view(["498566", "1"]),
-            f"{CLOSE_PATH}2026-11-29.json": view(["1"]), f"{SERIES_PATH}index.json": series}
+            f"{CLOSE_PATH}2026-11-29.json": view(["1"]), f"{SERIES_PATH}index.json": series,
+            f"{SERIES_PATH}32399/2026-10.json": series, f"{SERIES_PATH}1/2026-10.json": series}
     client = SqliteClient(tmp_path / "radar.sqlite")
     documents.initialize(client)
     source = views.REPOSITORY + "@" + views.BRANCH
@@ -65,6 +66,7 @@ def test_the_views_source_is_rewritten_with_a_compare_and_swap(tmp_path, monkeyp
     dry = drop_site(apply=False, revision=None)
     assert dry["changed"] == [f"{HISTORY_PATH}{DAY}.json", f"{CLOSE_PATH}{DAY}.json"]
     assert dry["removed"] == {"Counter-Strike (32399)": 1, "Slots (498566)": 1} and dry["refused"] == {}
+    assert dry["deleted"] == [f"{SERIES_PATH}32399/2026-10.json"]
     assert primary_store.read_files(client, source)[0]["generation"] == 1
 
     real, calls = primary.write_files, []
@@ -82,8 +84,10 @@ def test_the_views_source_is_rewritten_with_a_compare_and_swap(tmp_path, monkeyp
     assert files[f"{HISTORY_PATH}{DAY}.json"] == raw_day([["1"], ["1"]])
     assert files[f"{CLOSE_PATH}{DAY}.json"] == view(["1"])
     assert files[f"{CLOSE_PATH}2026-11-29.json"] == seed[f"{CLOSE_PATH}2026-11-29.json"]
-    assert files[f"{SERIES_PATH}index.json"] == series
-    assert drop_site(apply=True, revision="8" * 64)["changed"] == []
+    assert files[f"{SERIES_PATH}index.json"] == series and files[f"{SERIES_PATH}1/2026-10.json"] == series
+    assert f"{SERIES_PATH}32399/2026-10.json" not in files
+    again = drop_site(apply=True, revision="8" * 64)
+    assert again["changed"] == [] and again["deleted"] == [] and "written" not in again
     client.close()
 
 
