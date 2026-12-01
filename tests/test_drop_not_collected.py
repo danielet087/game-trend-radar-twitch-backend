@@ -35,12 +35,15 @@ def test_only_the_six_entries_leave_and_every_other_byte_stays():
     closed, gone = strip(view(["509660", "7"]))
     assert closed == view(["7"]) and gone == Counter({"509660": 1})
     assert strip(view(["7"])) == (None, Counter())
+    # Days archived before the compact layout are indented.
+    pretty = lambda games: (json.dumps(json.loads(raw_day(games)), ensure_ascii=False, indent=2) + "\n").encode()
+    assert strip(pretty([["1", "509660"]])) == (pretty([["1"]]), Counter({"509660": 1}))
 
 
 def test_files_it_cannot_reproduce_or_fully_clean_are_refused():
-    pretty = json.dumps(json.loads(view(["32399"])), indent=2).encode() + b"\n"
+    wide = json.dumps(json.loads(view(["32399"])), indent=4).encode() + b"\n"
     with pytest.raises(ValueError, match="layout"):
-        strip(pretty)
+        strip(wide)
     value = json.loads(view(["7"]))
     value["hours"]["2026-11-30T15:00:00Z"]["chinese_discovery"] = {"blocked": ["2132205352"]}
     raw = (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode()

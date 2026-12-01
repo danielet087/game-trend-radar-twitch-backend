@@ -41,6 +41,7 @@ SIX = frozenset(NOT_COLLECTED_IDS)
 LAYOUTS = {
     "compact": {"ensure_ascii": False, "separators": (",", ":")},  # raw day files
     "sorted": {"ensure_ascii": False, "separators": (",", ":"), "sort_keys": True},  # views
+    "pretty": {"ensure_ascii": False, "indent": 2},  # raw day files archived before the compact layout
 }
 TAG = re.compile(r"twitch-history-\d{4}-\d{2}")
 SCAN_SOURCES = (
