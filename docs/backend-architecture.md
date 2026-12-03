@@ -126,6 +126,16 @@ Snapshot 在原讀檔及完整驗證順序後保存真實小時 history、latest
 
 測試一律用 SQLite（`tests/database.py`、`tests/conftest.py`），並把 Turso 環境變數清掉。`tests/test_twitch_publication.py` 與 `tests/test_move_twitch_views.py` 讓舊發布器（真的 Git clone 加橋接）與新發布器在兩個相同的資料庫各跑一遍，比對兩個來源的世代、摘要、每個檔案與每筆 operation 都相同。
 
+## 2026-12-03：資料庫忙時不丟掉那一小時
+
+資料庫只有一把全域的鎖。後端每天那次連備份的同步要握約 10 分鐘，其他工作等鎖最多 180 秒，等不到就是 `LEASE_BUSY`。11-26 01:00、11-30 01:00、12-03 03:00（台灣）三個小時都是追隨數快取存檔時等不到鎖，整輪收集失敗。
+
+- `state/twitch_followers.py`：資料庫忙（`LEASE_BUSY`、`TIME_BUDGET_EXCEEDED`、一直被搶先寫的 `STALE_GENERATION`）時，讀取丟出 `CacheUnavailable`（`OSError`，收集從空快取開始），保存回傳 `False` 並記一行警告。其他資料庫錯誤照舊停止。
+- `application/twitch_audience.py`：每 50 筆的中途存檔有一次沒存進，那一輪就不再中途存（每次可能卡 180 秒，平行查詢時還握著 resolver 的鎖），最後的保存照常試一次。
+- `jobs/publish_twitch.py`：發布遇到資料庫忙，用新的暫存資料夾把同一份凍結結果再發布，最多共 3 次。其他錯誤不重試；收集好的 JSON 一直留著。
+- Worker（`scheduler/cloudflare/src/worker.mjs`）：第 15、30 分的補派讀該次執行的 jobs，`collect` 失敗就照失敗的規則補（結束 10 分鐘後、一小時最多兩次）。讀不到 jobs 時不補派，回報 `blocked`。
+- 測試用真的鎖：`tests/database.py` 的 `BackupHoldsLease` 讓另一個擁有者握著 SQLite 裡的鎖，等待用假的時鐘，不必真的等 180 秒。
+
 ## 離線驗證
 
 ```bash

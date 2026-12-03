@@ -36,7 +36,7 @@ function fixture({ runs = [], active = {}, activeWorkflows = {}, jobs = [], bloc
       return json({ resources: {} }, 200, tokenExpiration ? { "GitHub-Authentication-Token-Expiration": tokenExpiration } : {});
     }
     assert.ok(SCHEDULE_JOBS.some((job) => url.pathname.startsWith(`/repos/danielet087/${job.repo}/actions/workflows/`)) ||
-      /^\/repos\/danielet087\/game-trend-radar-backend\/actions\/runs\/\d+\/jobs$/.test(url.pathname));
+      /^\/repos\/danielet087\/game-trend-radar(?:-twitch)?-backend\/actions\/runs\/\d+\/jobs$/.test(url.pathname));
     if (blockedRepo && url.pathname.includes(`/repos/danielet087/${blockedRepo}/`)) return new Response("never log this body", { status: 403 });
     if (url.pathname.endsWith("/dispatches")) {
       assert.equal(options.method, "POST");
@@ -450,10 +450,60 @@ test("a retry tick starts no second run after a green one and waits for a runnin
   assert.deepEqual(await twitchAt(green, "2026-10-14T12:30:00+08:00"), [{ job_id: "twitch", target_slot: HOUR,
     action: "skip", reason: "collected_this_hour", attempts: 1, retry: true }]);
   assert.equal(green.posts().length, 0);
+  // Its jobs were read, in the Twitch repository, with the Worker's token.
+  const jobs = green.requests.filter(({ url }) => url.pathname.endsWith("/jobs"));
+  assert.deepEqual(jobs.map(({ url }) => url.pathname),
+    ["/repos/danielet087/game-trend-radar-twitch-backend/actions/runs/23456/jobs"]);
   const busy = fixture({ active: { in_progress: [twitchRun({ status: "in_progress", conclusion: null })] } });
   const [running] = await twitchAt(busy, "2026-10-14T12:15:00+08:00");
   assert.equal(running.reason, "workflow_active");
   assert.equal(busy.posts().length, 0);
+});
+
+// The collect job continues on error so the notification job can count
+// failures; its run is green even when collecting failed.
+const collectFailed = (url) => url.pathname.endsWith("/jobs") ? json({ total_count: 2, jobs: [
+  { name: "collect", status: "completed", conclusion: "failure",
+    steps: [{ name: "Collect Twitch", status: "completed", conclusion: "failure" }] },
+  { name: "notification", status: "completed", conclusion: "success", steps: [] }] }) : null;
+
+test("a green run whose collect job failed is retried like a failed run", async () => {
+  // 2026-12-03 03:05 Taipei: the follower cache waited for the database lease and
+  // the collect job failed at 03:21; the run itself still concluded success.
+  const failedAt = { updated_at: "2026-10-14T04:08:00Z" };
+  const soon = fixture({ runs: [twitchRun(failedAt)], responder: collectFailed });
+  assert.equal((await twitchAt(soon, "2026-10-14T12:15:00+08:00"))[0].reason, "retry_cooldown");
+  assert.equal(soon.posts().length, 0);
+  const later = fixture({ runs: [twitchRun(failedAt)], responder: collectFailed });
+  assert.deepEqual(await twitchAt(later, "2026-10-14T12:30:00+08:00"), [{ job_id: "twitch", target_slot: HOUR,
+    action: "dispatch", reason: "missing_published_collection", attempts: 2, retry: true }]);
+  assert.deepEqual(JSON.parse(later.posts()[0].options.body),
+    { ref: "main", inputs: { target_slot: HOUR, trigger_source: "cloudflare", force: "false" } });
+  // The second attempt is the last one in the hour, green or not.
+  const twice = fixture({ runs: [twitchRun(failedAt), twitchRun({ ...failedAt, id: 23457,
+    created_at: "2026-10-14T04:15:20Z", updated_at: "2026-10-14T04:16:00Z" })], responder: collectFailed });
+  assert.equal((await twitchAt(twice, "2026-10-14T12:30:00+08:00"))[0].reason, "hourly_attempt_limit");
+  assert.equal(twice.posts().length, 0);
+});
+
+test("a retry does not dispatch when the run's jobs cannot be read", async () => {
+  const unreadable = fixture({ runs: [twitchRun()], responder: (url) =>
+    url.pathname.endsWith("/jobs") ? new Response("never log this body", { status: 502 }) : null });
+  assert.deepEqual(await twitchAt(unreadable, "2026-10-14T12:30:00+08:00"), [{ job_id: "twitch", target_slot: HOUR,
+    action: "blocked", reason: "github_jobs_http_502" }]);
+  assert.equal(unreadable.posts().length, 0);
+  const malformed = fixture({ runs: [twitchRun()], responder: (url) =>
+    url.pathname.endsWith("/jobs") ? json({ total_count: 2, jobs: [] }) : null });
+  assert.equal((await twitchAt(malformed, "2026-10-14T12:30:00+08:00"))[0].reason, "github_jobs_invalid_shape");
+  assert.equal(malformed.posts().length, 0);
+});
+
+test("the :05 check reads no jobs; only the :15 and :30 retries do", async () => {
+  // A manual run earlier in the hour: the :05 check keeps its cooldown rule unchanged.
+  const api = fixture({ runs: [twitchRun({ created_at: "2026-10-14T04:00:30Z", updated_at: "2026-10-14T04:03:00Z" })] });
+  const [scheduled] = await twitchAt(api, "2026-10-14T12:05:00+08:00", false);
+  assert.deepEqual([scheduled.action, scheduled.reason], ["wait", "retry_cooldown"]);
+  assert.equal(api.requests.filter(({ url }) => url.pathname.endsWith("/jobs")).length, 0);
 });
 
 test("a failed :05 run is retried once, ten minutes after it ended", async () => {

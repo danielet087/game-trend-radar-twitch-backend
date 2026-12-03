@@ -223,21 +223,77 @@ def test_success_after_failure_resets_streak_and_checkpoint_50_keeps_fresh_succe
     assert client._last_request_at == 5
 
 
-def test_a_failed_database_write_is_an_error_and_keeps_the_stored_cache(tmp_path, monkeypatch):
+def test_a_busy_database_skips_the_save_and_keeps_the_stored_cache(tmp_path, caplog):
     fixtures.put_followers({"9": record(3000)})
+    resolver, _ = lookup(tmp_path, [2001])
+    assert resolver.resolve("1") == 2001
+    backup = fixtures.BackupHoldsLease(primary.client())
+    assert resolver.save() is False
+    assert "Follower cache not saved: the database was busy (LEASE_BUSY)" in caplog.text
+    assert backup.waited == 180 and "private-token" not in caplog.text
+    backup.release()
+    assert fixtures.followers() == {"9": record(3000)}
+    # Nothing is written beside the unused --followers-cache path either.
+    assert list(tmp_path.iterdir()) == []
+    assert resolver.save() is True
+    assert fixtures.followers() == {"9": record(3000), "1": record(2001)}
+
+
+def test_any_other_database_error_still_stops_the_save(tmp_path, monkeypatch):
     resolver, _ = lookup(tmp_path, [2001])
     assert resolver.resolve("1") == 2001
 
     def refused(*args, **kwargs):
-        raise StorageError("LEASE_BUSY", "private-token")
+        raise StorageError("AUTHORIZATION_FAILED", "private-token")
 
     monkeypatch.setattr(primary, "write_files", refused)
     with pytest.raises(StorageError) as failure:
         resolver.save()
-    assert failure.value.code == "LEASE_BUSY"
-    assert fixtures.followers() == {"9": record(3000)}
-    # Nothing is written beside the unused --followers-cache path either.
-    assert list(tmp_path.iterdir()) == []
+    assert failure.value.code == "AUTHORIZATION_FAILED"
+
+
+class WorkerSession:
+    """A parallel worker's own HTTP session, sending to the shared fake endpoint."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def get(self, url, **kwargs):
+        return self.client.get(url, **kwargs)
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("concurrency", [1, 4])
+def test_a_busy_checkpoint_stops_checkpoints_but_not_the_lookups(tmp_path, monkeypatch, concurrency):
+    """2026-12-03 03:05 Taipei: a checkpoint waited for the daily backup's lease and ended the collection."""
+    resolver, client = lookup(tmp_path, [2001] * 120, concurrency=concurrency, parallel_start_spacing=0)
+    monkeypatch.setattr(audience.requests, "Session", lambda: WorkerSession(client))
+    backup = fixtures.BackupHoldsLease(primary.client())
+    users = [str(user) for user in range(1, 121)]
+    resolver.prefetch(users)
+    assert [resolver.resolve(user) for user in users] == [2001] * 120
+    # The checkpoint at 50 waited once (180 seconds) and gave up; the one at 100 was not tried.
+    assert (resolver.successes, resolver.checkpoints_saved, resolver.checkpoints_stopped) == (120, 0, True)
+    assert backup.waited == 180 and resolver.stop_reason is None and len(client.requests) == 120
+    # The final save is still tried; once the backup is done it keeps every total.
+    backup.release()
+    assert fixtures.followers() is None
+    assert resolver.save() is True and len(fixtures.followers()) == 120
+
+
+def test_a_busy_database_at_the_start_means_an_empty_cache_not_a_failed_collection(tmp_path, caplog):
+    fixtures.put_followers({"2": record(age=timedelta(hours=1))})
+    backup = fixtures.BackupHoldsLease(primary.client())
+    resolver, client = lookup(tmp_path, [2500])
+    assert "Follower cache unavailable or invalid; refresh within the lookup budget" in caplog.text
+    assert resolver.cache == {}
+    # The total is looked up again instead of read from the cache.
+    assert resolver.resolve("2") == 2500 and resolver.cache_hits == 0 and len(client.requests) == 1
+    backup.release()
+    assert resolver.save() is True
+    assert fixtures.followers() == {"2": record(2500)}
 
 
 def test_application_can_run_with_all_time_transport_and_cache_ports_in_memory():

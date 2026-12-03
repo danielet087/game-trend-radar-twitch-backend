@@ -61,6 +61,12 @@ def test_follower_cache_database_error_propagates(monkeypatch):
     def unavailable(*args, **kwargs): raise StorageError("AUTHORIZATION_FAILED")
     monkeypatch.setattr(primary, "read_files", unavailable)
     with pytest.raises(StorageError): twitch_followers.load(json_module=json)
+    # A busy database is the one exception: the collection starts with an empty cache.
+    for code in sorted(twitch_followers.BUSY):
+        def busy(*args, code=code, **kwargs): raise StorageError(code)
+        monkeypatch.setattr(primary, "read_files", busy)
+        with pytest.raises(twitch_followers.CacheUnavailable) as skipped: twitch_followers.load(json_module=json)
+        assert isinstance(skipped.value, OSError) and skipped.value.code == code
     monkeypatch.setattr(primary, "read_files", lambda *a, **kw: ({"generation": 1}, {}))
     assert twitch_followers.load(json_module=json) == {"schema_version": 1, "followers": {}}
     monkeypatch.setattr(primary, "read_files", lambda *a, **kw: ({"generation": 1}, {twitch_followers.DATABASE_PATH: b"{}"}))
@@ -106,13 +112,18 @@ def test_cache_cas_retry_preserves_newer_concurrent_counts_and_other_channels(mo
     assert writes[-1][2]["projection_required"] is False
 
 
-def test_cache_conflicts_are_bounded_and_database_failure_is_not_a_cache_warning(monkeypatch):
+def test_cache_conflicts_are_bounded_and_only_a_busy_database_skips_the_save(monkeypatch):
     monkeypatch.setattr(primary, "read_files", lambda *a, **kw: ({"generation": 1}, {}))
-    calls = []
+    calls, warnings = [], []
     def conflict(*a, **kw): calls.append(1); raise StorageError("STALE_GENERATION")
     monkeypatch.setattr(primary, "write_files", conflict)
-    with pytest.raises(StorageError): twitch_followers.save({}, json_module=json)
-    assert len(calls) == 3
+    assert twitch_followers.save({}, json_module=json, warning=lambda *args: warnings.append(args)) is False
+    assert len(calls) == 3 and warnings[0][1] == "STALE_GENERATION"
+    # Any other database failure is not a cache warning: it still stops the collection.
+    def refused(*a, **kw): raise StorageError("AUTHORIZATION_FAILED")
+    monkeypatch.setattr(primary, "write_files", refused)
+    with pytest.raises(StorageError) as failure: twitch_followers.save({}, json_module=json)
+    assert failure.value.code == "AUTHORIZATION_FAILED"
 
 
 def test_cache_round_trip_uses_a_real_database_and_has_no_git_delivery(follower_cache):

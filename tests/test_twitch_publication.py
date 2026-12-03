@@ -326,6 +326,58 @@ def test_a_retried_job_reports_the_attempt_that_succeeded(production, tmp_path, 
     assert fixtures.stored_json(production, fixtures.CATALOG) == {"version": 2}
 
 
+def test_the_job_waits_out_the_daily_backup_and_publishes(production, tmp_path, capsys):
+    """2026-12-03 03:16～03:27 Taipei: the daily backup held the database's lease about ten minutes."""
+    source = tmp_path / "twitch_live.json"
+    source.write_text(json.dumps(durable_payload()))
+    backup = fixtures.BackupHoldsLease(production, minutes=4)
+    result = publish_twitch.run_publication_job(source, {"RUNNER_TEMP": str(tmp_path)})
+    output = capsys.readouterr().out
+    assert "::warning::The database was busy (LEASE_BUSY); publishing the same snapshot again (attempt 2 of 3)." in output
+    assert "attempt 3" not in output and 240 <= backup.waited < 360
+    assert result["published_revision"] == fixtures.head(production)["manifest_digest"]
+    assert json.loads((tmp_path / "twitch_publication.json").read_text()) == result
+    assert fixtures.last_change(production) == FRONTEND_DOCUMENTS
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["twitch_live.json", "twitch_publication.json"]
+
+
+def test_a_lease_held_past_three_attempts_stops_the_job_without_a_receipt(production, tmp_path, capsys, monkeypatch):
+    source = tmp_path / "twitch_live.json"
+    raw = json.dumps(durable_payload())
+    source.write_text(raw)
+    before = heads(production)
+    backup = fixtures.BackupHoldsLease(production)
+    with pytest.raises(StorageError) as busy:
+        publish_twitch.run_publication_job(source, {"RUNNER_TEMP": str(tmp_path)})
+    assert busy.value.code == "LEASE_BUSY" and backup.waited == 3 * 180
+    assert capsys.readouterr().out.count("::warning::The database was busy (LEASE_BUSY)") == 2
+    assert not (tmp_path / "twitch_publication.json").exists() and source.read_text() == raw
+    backup.release()
+    assert heads(production) == before
+    # The command reports the code, as for any other storage failure.
+    backup = fixtures.BackupHoldsLease(production)
+    monkeypatch.setattr(sys, "argv", ["publish", str(source)])
+    with pytest.raises(SystemExit, match=r"Twitch publication failed \(StorageError LEASE_BUSY\)"):
+        publish_twitch.main()
+
+
+def test_other_database_errors_are_not_published_again(production, tmp_path, monkeypatch):
+    source = tmp_path / "twitch_live.json"
+    source.write_text(json.dumps(durable_payload()))
+    fixtures.commit(production, {TRACKING: b'{"schema_version": 1, "games": {}, "games": {}}'})
+    attempts = []
+
+    class Counted(DatabaseWorkspace):
+        def __init__(self, *args, **kwargs):
+            attempts.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(workspace_module, "DatabaseWorkspace", Counted)
+    with pytest.raises(StorageError) as invalid:
+        publish_twitch.run_publication_job(source, {"RUNNER_TEMP": str(tmp_path)})
+    assert invalid.value.code == "INVALID_SOURCE_JSON" and attempts == [1]
+
+
 @pytest.mark.parametrize("error,kind", [
     (StorageError("LEASE_BUSY", "token-must-not-appear"), "StorageError LEASE_BUSY"),
     (PublicationError("token-must-not-appear"), "PublicationError"),

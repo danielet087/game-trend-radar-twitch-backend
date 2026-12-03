@@ -14,6 +14,13 @@ from radar_backend.publication.twitch import freeze_snapshot, input_kind, publis
 from radar_backend.state.json_snapshot import write_json
 
 FRONTEND = "danielet087/game-trend-radar"
+# A busy database fails one attempt: another job held its lease past the
+# 180-second wait (the daily backup holds it about ten minutes), the request's
+# time budget ran out, or the views source kept changing. The same frozen
+# snapshot is then published again from a fresh folder. Three attempts wait up
+# to about nine minutes in all, inside the collection job's 40-minute limit.
+BUSY = frozenset({"LEASE_BUSY", "TIME_BUDGET_EXCEEDED", "STALE_GENERATION"})
+BUSY_ATTEMPTS = 3
 
 
 def run_publication_job(
@@ -30,13 +37,21 @@ def run_publication_job(
     # at the path the current workflow will upload.
     output.unlink(missing_ok=True)
     payload = freeze_snapshot(source)
-    # A temporary folder holds the frontend source's newest database snapshot;
-    # a newer write by another collector makes the commit retry from the latest one.
-    with tempfile.TemporaryDirectory(
-        prefix="radar-twitch-publish.", dir=environment.get("RUNNER_TEMP") or None,
-    ) as temporary:
-        repository = DatabaseWorkspace(temporary, FRONTEND, disposable_workspace=True)
-        receipt = publish_snapshot(payload, repository)
+    for attempt in range(1, BUSY_ATTEMPTS + 1):
+        try:
+            # A temporary folder holds the frontend source's newest database snapshot;
+            # a newer write by another collector makes the commit retry from the latest one.
+            with tempfile.TemporaryDirectory(
+                prefix="radar-twitch-publish.", dir=environment.get("RUNNER_TEMP") or None,
+            ) as temporary:
+                repository = DatabaseWorkspace(temporary, FRONTEND, disposable_workspace=True)
+                receipt = publish_snapshot(payload, repository)
+            break
+        except StorageError as error:
+            if error.code not in BUSY or attempt == BUSY_ATTEMPTS:
+                raise
+            print(f"::warning::The database was busy ({error.code}); publishing the same snapshot again "
+                  f"(attempt {attempt + 1} of {BUSY_ATTEMPTS}).")
     result = {
         **receipt.to_dict(),
         "input_kind": input_kind(payload),

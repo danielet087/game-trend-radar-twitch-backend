@@ -132,3 +132,30 @@ def freeze_follower_clock(monkeypatch, now):
             return now.astimezone(tz) if tz else now
 
     monkeypatch.setattr(twitch_followers, "datetime", Frozen)
+
+
+class BackupHoldsLease:
+    """Another job holds the database's one lease, as the daily backup does for about ten minutes.
+
+    The database's own lease wait (180 seconds) runs on a fake clock: every job
+    that needs the database waits as in production but without real sleeping,
+    and gives up with LEASE_BUSY. ``minutes`` frees the lease once that much
+    waiting has passed; ``None`` holds it to the end of the test.
+    """
+
+    def __init__(self, client, *, minutes=None):
+        self.client, self.waited = client, 0.0
+        self.free_after = None if minutes is None else minutes * 60
+        client.clock = lambda: self.waited
+        client.sleep = self._sleep
+        self.lease = primary_store.Lease(client, "daily backup", ttl=3600).acquire()
+
+    def _sleep(self, seconds):
+        self.waited += seconds
+        if self.lease is not None and self.free_after is not None and self.waited >= self.free_after:
+            self.release()
+
+    def release(self):
+        if self.lease is not None:
+            self.lease.release()
+            self.lease = None

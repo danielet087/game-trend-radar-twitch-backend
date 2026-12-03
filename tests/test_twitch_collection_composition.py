@@ -256,6 +256,45 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
     assert {path: path.read_bytes() for path in before_files} == before_files
 
 
+def test_a_collection_finishes_while_the_daily_backup_holds_the_database(tmp_path, monkeypatch, follower_cache, caplog):
+    """The follower cache waits for the lease, gives up and is skipped; the census is complete."""
+    from radar_backend.adapters import twitch_candidates
+    from radar_backend.domain.collection import CollectionInputs, CollectionRequest
+    from radar_backend.jobs import collect_twitch
+    from radar_backend.jobs.twitch import run_collection_job
+    from radar_backend.state.json_snapshot import write_json
+
+    registry, dates = tmp_path / "registry.json", tmp_path / "dates.json"
+    dump(registry, {"schema_version": 1, "observations": {"1": badge()}})
+    dump(dates, {"schema_version": 1, "records": {}})
+    output = tmp_path / "result.json"
+    request = CollectionRequest(**vars(collect_twitch.build_parser().parse_args([
+        "--output", str(output), "--verification-registry", str(registry), "--release-dates", str(dates),
+        "--no-release-hints", "--target-slot", STAMP])))
+    store = SimpleNamespace(load=lambda request: CollectionInputs(tracking_state=prior_tracking()))
+    client = FakeClient()
+    monkeypatch.setattr(twitch_candidates, "datetime", FrozenDateTime)
+    fixtures.freeze_follower_clock(monkeypatch, NOW)
+    backup = fixtures.BackupHoldsLease(follower_cache)
+    saved = run_collection_job(
+        request, {"TWITCH_CLIENT_ID": "id", "TWITCH_CLIENT_SECRET": "secret"},
+        collector=lambda **kwargs: collect_twitch.collect_twitch(**kwargs, client=client, now=NOW, monotonic=lambda: 0.0),
+        writer=write_json, input_store=store, reporter=lambda *args, **kwargs: None,
+    )
+    payload = json.loads(saved.read_text(encoding="utf-8"))
+    assert payload["coverage"]["collection_complete"] is True
+    audience = payload["coverage"]["filtered_audience"]
+    assert audience["cache_saved"] is False and audience["follower_lookup_calls"] == 2
+    one = payload["candidate_games"][0]
+    assert (one["viewer_count"], one["filtered_audience"]["median_viewer_count"]) == (9021, 9000)
+    # It waited for the lease twice, once to read the cache and once to save it, and gave up both times.
+    assert backup.waited == 2 * 180
+    assert "Follower cache unavailable or invalid" in caplog.text
+    assert "Follower cache not saved: the database was busy (LEASE_BUSY)" in caplog.text
+    backup.release()
+    assert fixtures.followers(follower_cache) is None
+
+
 def test_canonical_frontend_inputs_come_from_one_database_snapshot(database, monkeypatch):
     from radar_backend.adapters import database_inputs, frontend_inputs
     from radar_core.storage import primary
