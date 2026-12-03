@@ -80,6 +80,8 @@ class FollowerResolver:
         self.started = monotonic()
         self.calls = self.cache_hits = self.failures = self.consecutive_failures = 0
         self.successes = self.checkpoints_saved = 0
+        # After a checkpoint that did not go through, only the final save is tried.
+        self.checkpoints_stopped = False
         self.stop_reason: str | None = None
         self.results: dict[str, int | None] = {}
         self.cache: dict[str, dict] = {}
@@ -159,8 +161,7 @@ class FollowerResolver:
             self.results[user_id] = total
             self.consecutive_failures = 0
             self.successes += 1
-            if self.successes % 50 == 0:
-                self.checkpoints_saved += int(self.save())
+            self._checkpoint()
             return total
         except (self.request_exception(), ValueError, TypeError):
             self.failures += 1
@@ -287,8 +288,20 @@ class FollowerResolver:
             self.results[user_id] = total
             self.consecutive_failures = 0
             self.successes += 1
-            if self.successes % 50 == 0:
-                self.checkpoints_saved += int(self.save())
+            self._checkpoint()
+
+    def _checkpoint(self) -> None:
+        """Save every 50 new totals, so a stopped collection keeps them.
+
+        A save that did not go through (the database was busy) can take minutes;
+        the rest of this collection skips checkpoints and tries the final save.
+        """
+        if self.successes % 50 or self.checkpoints_stopped:
+            return
+        if self.save():
+            self.checkpoints_saved += 1
+        else:
+            self.checkpoints_stopped = True
 
     def save(self) -> bool:
         """Persist fresh successes through the atomic cache port."""

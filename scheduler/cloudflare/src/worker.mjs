@@ -219,8 +219,11 @@ function hourAttempts(runs, slot, now) {
 
 // retry: a later tick of the same hour (:15, :30). It only recovers an hour the
 // :05 check never started (its Cron delivery or a GitHub request failed) or
-// whose runs all failed; a run that finished green is left to the workflow's
-// own database guard, so a slow deploy of its receipt starts no second run.
+// whose runs all failed; a run whose jobs all finished green is left to the
+// workflow's own database guard, so a slow deploy of its receipt starts no
+// second run. The collect job continues on error so the notification job can
+// count failures: its run is green even when collecting failed (2026-11-26,
+// 11-30 and 12-03, the database lease), so the jobs decide.
 export async function checkAndDispatch(env, { now = Date.now(), fetchImpl = fetch, retry = false } = {}) {
   const settings = config(env);
   const slot = hourSlot(now);
@@ -240,8 +243,13 @@ export async function checkAndDispatch(env, { now = Date.now(), fetchImpl = fetc
   if (justStarted) return { ...base, action: "wait", reason: "workflow_active", run_id: justStarted.id };
   const attempts = hourAttempts(runs, slot, now);
   const attemptCount = attempts.reduce((count, run) => count + run.run_attempt, 0);
-  if (retry && attempts.some((run) => run.status === "completed" && run.conclusion === "success")) {
-    return { ...base, action: "skip", reason: "collected_this_hour", attempts: attemptCount };
+  if (retry) {
+    for (const run of attempts) {
+      if (run.status === "completed" && run.conclusion === "success" &&
+          jobsSucceeded(await runJobs(fetchImpl, settings, run))) {
+        return { ...base, action: "skip", reason: "collected_this_hour", attempts: attemptCount };
+      }
+    }
   }
   if (attemptCount >= MAX_ATTEMPTS) return { ...base, action: "wait", reason: "hourly_attempt_limit", attempts: attemptCount };
   // A successful Actions run without a published receipt is not collection success.
@@ -422,25 +430,35 @@ function dailySuccessCandidates(job, runs, slot, now) {
   });
 }
 
+// Notification suppression can make a workflow green while its collector
+// failed. Always inspect a run's actual jobs before treating it as a success.
+async function runJobs(fetchImpl, settings, run) {
+  const response = await request(fetchImpl,
+    `${API_ROOT}/repos/${settings.owner}/${settings.repo}/actions/runs/${run.id}/jobs?per_page=100`,
+    apiOptions(settings.token), "github_jobs");
+  const result = await readJson(response, "github_jobs");
+  if (!result || !Number.isInteger(result.total_count) || result.total_count < 1 ||
+      !Array.isArray(result.jobs) || result.jobs.length !== result.total_count) {
+    throw new WatchdogError("github_jobs_invalid_shape");
+  }
+  return result.jobs;
+}
+
+function jobsSucceeded(jobs) {
+  return jobs.every((entry) => entry.status === "completed" &&
+    ["success", "skipped"].includes(entry.conclusion) &&
+    !(entry.steps || []).some((step) => ["failure", "timed_out"].includes(step.conclusion)));
+}
+
 async function validatedDailySuccess(job, runs, settings, slot, fetchImpl, now) {
   for (const run of dailySuccessCandidates(job, runs, slot, now)) {
-    // Notification suppression can make a workflow green while its collector
-    // failed. Always inspect actual jobs before suppressing a six-hour retry.
-    const response = await request(fetchImpl,
-      `${API_ROOT}/repos/${settings.owner}/${settings.repo}/actions/runs/${run.id}/jobs?per_page=100`,
-      apiOptions(settings.token), "github_jobs");
-    const result = await readJson(response, "github_jobs");
-    if (!result || !Number.isInteger(result.total_count) || result.total_count < 1 ||
-        !Array.isArray(result.jobs) || result.jobs.length !== result.total_count) {
-      throw new WatchdogError("github_jobs_invalid_shape");
-    }
-    if (!result.jobs.every((entry) => entry.status === "completed" &&
-        ["success", "skipped"].includes(entry.conclusion) &&
-        !(entry.steps || []).some((step) => ["failure", "timed_out"].includes(step.conclusion)))) continue;
+    // A six-hour retry is suppressed only by a run whose jobs all succeeded.
+    const jobs = await runJobs(fetchImpl, settings, run);
+    if (!jobsSucceeded(jobs)) continue;
     if (!job.completionStep) return run;
     // Growth additionally requires acknowledged complete coverage, even when
     // the collector successfully persisted a partial/429 cooldown report.
-    if (result.jobs.some((entry) => Array.isArray(entry.steps) && entry.steps.some((step) =>
+    if (jobs.some((entry) => Array.isArray(entry.steps) && entry.steps.some((step) =>
       step.name === job.completionStep && step.status === "completed" && step.conclusion === "success"))) return run;
   }
   return null;

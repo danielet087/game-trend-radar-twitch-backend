@@ -1,4 +1,11 @@
-"""The follower cache: one document in this repository's source of the primary database."""
+"""The follower cache: one document in this repository's source of the primary database.
+
+The cache only saves follower lookups. When the database is busy (another job
+holds its lease past the wait limit, the request's time budget runs out, or
+writers keep conflicting), the collection goes on without it: a failed read
+starts with an empty cache, and a failed save is skipped (the totals are looked
+up again next time). Every other database error still stops the collection.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +17,15 @@ from radar_core.storage.sql import StorageError
 
 SOURCE = "danielet087/game-trend-radar-twitch-backend@main"
 DATABASE_PATH = "data/twitch_followers_cache.json"
+BUSY = frozenset({"LEASE_BUSY", "TIME_BUDGET_EXCEEDED", "STALE_GENERATION"})
+
+
+class CacheUnavailable(OSError):
+    """The database was busy; the collection looks the follower totals up again."""
+
+    def __init__(self, code):
+        super().__init__(f"Follower cache unavailable: the database was busy ({code})")
+        self.code = code
 
 
 def _database_load(json_module):
@@ -65,9 +81,22 @@ def _database_save(rows, json_module):
 
 
 def load(*, json_module):
-    return _database_load(json_module)[1]
+    try:
+        return _database_load(json_module)[1]
+    except StorageError as error:
+        if error.code not in BUSY:
+            raise
+        raise CacheUnavailable(error.code) from None
 
 
-def save(rows, *, json_module) -> bool:
-    """Persist fresh successes even when the lookup budget ended."""
-    return _database_save(rows, json_module)
+def save(rows, *, json_module, warning=None) -> bool:
+    """Persist fresh successes even when the lookup budget ended; False when the database was busy."""
+    try:
+        return _database_save(rows, json_module)
+    except StorageError as error:
+        if error.code not in BUSY:
+            raise
+        if warning is not None:
+            warning("Follower cache not saved: the database was busy (%s); the totals are looked up again next time",
+                    error.code)
+        return False

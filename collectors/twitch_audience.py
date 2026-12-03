@@ -76,9 +76,11 @@ class FollowerResolver(_application.FollowerResolver):
             monotonic=monotonic,
             sleep=sleep,
             path_type=lambda value: Path(value),
-            # The cache is one database document; the path is not read.
+            # The cache is one database document; the path is not read. A busy
+            # database skips it: reading raises an OSError, saving returns False.
             load_cache=lambda path: _cache.load(json_module=json),
-            save_cache=lambda path, rows: _cache.save(rows, json_module=json),
+            save_cache=lambda path, rows: _cache.save(
+                rows, json_module=json, warning=lambda *args: LOGGER.warning(*args)),
             fresh_record=lambda row, now: _fresh_record(row, now),
             timestamp=lambda value: timestamp(value),
             request=lambda current_client, user_id, remaining: _transport.request_followers(
