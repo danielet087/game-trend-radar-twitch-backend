@@ -1,4 +1,4 @@
-"""Load one immutable frontend revision through the canonical input composition."""
+"""Load one database snapshot of the frontend source through the canonical input composition."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from radar_backend.state.json_snapshot import write_json
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Download consistent Twitch tracking and Steam collection inputs"
+        description="Load consistent Twitch tracking and Steam collection inputs from the database"
     )
     parser.add_argument("--output", default="output/twitch_tracking_input.json")
     parser.add_argument("--steam-output", default="output/steam_catalog_input.json")
@@ -23,7 +23,7 @@ def main() -> None:
     write_json(bundle["steam_mapping_state"], args.mapping_output)
     write_json(bundle["steam_discovery_state"], args.discovery_output)
     print(
-        f"Loaded {'database' if bundle.get('source_snapshot') else 'frontend'} {bundle.get('source_snapshot') or bundle['source_commit']}: "
+        f"Loaded database snapshot {bundle['source_snapshot']}: "
         f"{len(bundle['tracking_state']['games'])} tracking entries, "
         f"{len(bundle['steam_catalog']['games'])} Steam games and "
         f"{len(bundle['steam_mapping_state']['games'])} mappings and "

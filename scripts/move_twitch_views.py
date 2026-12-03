@@ -4,16 +4,16 @@ Without --apply nothing changes: the frontend source's views are read from the
 database, compared file by file with the views source, and the read time is
 reported (it is what every primary-mode run will spend reading the views).
 
-With --apply, one frontend publication on the Twitch publication lane:
+With --apply, one publication to the frontend source in the database, on the
+Twitch publication lane:
 
 1. copies every remaining difference to the views source (until the move the
    frontend copy is authoritative, so it wins),
 2. checks that both copies are identical, file by file,
 3. records data/publication/twitch_views.json with "home": "database", and
-4. removes the four directories from the frontend source and its Git tip.
+4. removes the four directories from the frontend source.
 
-Git history keeps every earlier version; nothing is rewritten. Running it again
-after the move only drops views that a stale writer put back.
+Running it again after the move only drops views that a stale writer put back.
 
 With --restore, one frontend publication undoes the move: the views source is
 copied back into the frontend source and the flag is removed, so every job
@@ -32,7 +32,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import time
 
@@ -109,11 +108,10 @@ def _revision() -> str:
 
 
 def apply_move(*, undo: bool = False) -> dict:
-    from radar_core.publication import SubprocessGitRepository, publish_with_retry
-    from radar_backend.jobs.publish_twitch import FRONTEND_URL, ROOT
+    from radar_core.publication import publish_with_retry
+    from radar_core.storage.workspace import DatabaseWorkspace
+    from radar_backend.jobs.publish_twitch import FRONTEND
 
-    if not os.environ.get("FRONTEND_REPO_TOKEN", "").strip():
-        raise SystemExit("FRONTEND_REPO_TOKEN is not configured")
     revision = _revision()
     reports: list[dict] = []
     if undo:
@@ -123,13 +121,7 @@ def apply_move(*, undo: bool = False) -> dict:
         callback = lambda root: cutover(root, payload_revision=revision, reports=reports)  # noqa: E731
         message = "data: move the Twitch views to the database source"
     with tempfile.TemporaryDirectory(prefix="radar-twitch-move.") as temporary:
-        frontend = Path(temporary) / "frontend"
-        subprocess.run(["git", "clone", "--depth", "1", "--branch", "main", FRONTEND_URL, str(frontend)], check=True)
-        for key, value in (("user.name", "github-actions[bot]"),
-                           ("user.email", "41898282+github-actions[bot]@users.noreply.github.com")):
-            subprocess.run(["git", "-C", str(frontend), "config", key, value], check=True)
-        repository = SubprocessGitRepository(frontend, disposable_checkout=True, environment=os.environ,
-            push_command_prefix=("bash", str(ROOT / "scripts/git_frontend_auth.sh")))
+        repository = DatabaseWorkspace(temporary, FRONTEND, disposable_workspace=True)
         receipt = publish_with_retry(
             repository, callback, paths=(*views_store.PREFIXES, views_store.FLAG), message=message,
             input_revision=revision, payload_revision=revision)

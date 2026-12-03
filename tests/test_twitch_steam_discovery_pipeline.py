@@ -1,17 +1,16 @@
 """Reverse-discovery metadata must survive production loading and publish races."""
 from copy import deepcopy
 from datetime import datetime, timezone
-import io
 import json
 import sys
-from urllib.error import HTTPError
 
 import pytest
 
 from collectors.twitch_candidates import collect_candidates
 from scripts import load_twitch_tracking as loader
 from scripts.store_twitch_snapshot import merge_discovery_state, store_snapshot
-from tests.test_steam_twitch_pipeline import mapping_state, set_frontend_head, steam_catalog
+from tests import database as fixtures
+from tests.test_steam_twitch_pipeline import input_documents, mapping_state, steam_catalog
 from tests.test_twitch_candidates import NOW, FakeClient, game, observed, page, registry, stream
 from tests.test_twitch_tracking_storage import tracked_snapshot, tracking_state
 
@@ -33,30 +32,17 @@ def discovery_state(game_id="1", at="2026-09-28T17:17:00Z", *, appid="100", stat
     }}}
 
 
-def test_four_inputs_use_one_commit_including_nonempty_discovery(monkeypatch):
-    sha = set_frontend_head(monkeypatch)
-    sources = {loader.TRACKING_PATH: tracking_state(), loader.STEAM_PATH: steam_catalog(),
-               loader.MAPPING_PATH: mapping_state(), loader.DISCOVERY_PATH: discovery_state()}
-    urls = []
-
-    def fetch(request, **kwargs):
-        urls.append(request.full_url)
-        assert f"/{sha}/" in request.full_url
-        return io.BytesIO(json.dumps(sources[request.full_url.split(f"/{sha}/", 1)[1]]).encode())
-
-    monkeypatch.setattr(loader, "urlopen", fetch)
+def test_four_inputs_use_one_snapshot_including_nonempty_discovery(database):
+    fixtures.seed(database, fixtures.FRONTEND, {
+        **fixtures.FRONTEND_SEED, **input_documents(discovery=discovery_state())})
     result = loader.load_published_inputs()
     assert result["steam_discovery_state"] == loader.validate_persisted_discovery(discovery_state())
-    assert len(urls) == 4
+    assert result["source_snapshot"]["generation"] == fixtures.head(database)["generation"] == 1
 
 
 @pytest.mark.parametrize("bad", [None, {}, {"schema_version": 1, "updated_at": None, "games": []}])
-def test_corrupt_discovery_prevents_all_bundle_output_writes(tmp_path, monkeypatch, bad):
-    sha = set_frontend_head(monkeypatch)
-    sources = {loader.TRACKING_PATH: tracking_state(), loader.STEAM_PATH: steam_catalog(),
-               loader.MAPPING_PATH: mapping_state(), loader.DISCOVERY_PATH: bad}
-    monkeypatch.setattr(loader, "urlopen", lambda request, **kwargs:
-                        io.BytesIO(json.dumps(sources[request.full_url.split(f"/{sha}/", 1)[1]]).encode()))
+def test_corrupt_discovery_prevents_all_bundle_output_writes(tmp_path, monkeypatch, database, bad):
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **input_documents(discovery=bad)})
     monkeypatch.setattr(sys, "argv", ["loader", "--output", str(tmp_path / "tracking.json"),
                                      "--steam-output", str(tmp_path / "catalog.json"),
                                      "--mapping-output", str(tmp_path / "mapping.json"),
@@ -64,23 +50,6 @@ def test_corrupt_discovery_prevents_all_bundle_output_writes(tmp_path, monkeypat
     with pytest.raises(ValueError):
         loader.main()
     assert not list(tmp_path.iterdir())
-
-
-@pytest.mark.parametrize("status", [403, 429, 500])
-def test_discovery_errors_other_than_first_bootstrap_404_fail_closed(monkeypatch, status):
-    sha = set_frontend_head(monkeypatch)
-    sources = {loader.TRACKING_PATH: tracking_state(), loader.STEAM_PATH: steam_catalog(),
-               loader.MAPPING_PATH: mapping_state()}
-
-    def fetch(request, **kwargs):
-        relative = request.full_url.split(f"/{sha}/", 1)[1]
-        if relative == loader.DISCOVERY_PATH:
-            raise HTTPError(request.full_url, status, "not usable", {}, None)
-        return io.BytesIO(json.dumps(sources[relative]).encode())
-
-    monkeypatch.setattr(loader, "urlopen", fetch)
-    with pytest.raises(HTTPError):
-        loader.load_published_inputs()
 
 
 def test_new_twitch_enrollment_enters_reverse_lookup_in_the_same_run(tmp_path, monkeypatch):

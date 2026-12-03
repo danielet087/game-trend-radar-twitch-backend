@@ -2,19 +2,18 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
-import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
-from urllib.error import HTTPError
 
 import pytest
 
+from tests import database as fixtures
+
 NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
 STAMP = "2026-10-09T12:00:00Z"
-COMMIT = "a" * 40
 
 
 class FrozenDateTime(datetime):
@@ -149,7 +148,7 @@ class FakeClient:
 
 @pytest.mark.parametrize("incomplete", [False, True])
 def test_collection_job_uses_real_census_audience_tracking_and_writes_only_complete_output(
-    tmp_path, monkeypatch, incomplete
+    tmp_path, monkeypatch, follower_cache, incomplete
 ):
     from radar_backend.adapters import twitch_candidates
     from radar_backend.domain.collection import CollectionInputs, CollectionRequest
@@ -188,6 +187,7 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
     store = SimpleNamespace(load=lambda request: inputs)
     client = FakeClient(incomplete=incomplete)
     monkeypatch.setattr(twitch_candidates, "datetime", FrozenDateTime)
+    fixtures.freeze_follower_clock(monkeypatch, NOW)
     collector = lambda **kwargs: collect_twitch.collect_twitch(
         **kwargs, client=client, now=NOW, monotonic=lambda: 0.0
     )
@@ -202,7 +202,8 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
                 input_store=store,
                 reporter=lambda *args, **kwargs: reports.append(args),
             )
-        assert not output.exists() and not cache.exists() and reports == []
+        assert not output.exists() and reports == []
+        assert fixtures.followers(follower_cache) is None and not cache.exists()
     else:
         saved = run_collection_job(
             request,
@@ -246,55 +247,51 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
         assert outside["audience_regions"]["zh"]["viewer_count"] == 0
         assert outside["audience_regions"]["zh"]["streamer_count"] == 0
         assert set(payload["tracking_state"]["games"]) == {"1", "2"}
-        cached = json.loads(cache.read_text(encoding="utf-8"))
-        assert set(cached["followers"]) == {"101", "102"}
-        assert all("fake-token" not in path.read_text() for path in (cache, output))
+        # The follower totals are one database document; the --followers-cache path is not written.
+        cached = fixtures.followers(follower_cache)
+        assert set(cached) == {"101", "102"} and not cache.exists()
+        assert "fake-token" not in json.dumps(cached) + output.read_text()
         assert "job_result" not in payload
     assert tracking == original_tracking
     assert {path: path.read_bytes() for path in before_files} == before_files
 
 
-def test_canonical_frontend_input_transport_pins_all_blobs_to_one_head(tmp_path, monkeypatch):
-    from radar_backend.adapters import frontend_inputs
+def test_canonical_frontend_inputs_come_from_one_database_snapshot(database, monkeypatch):
+    from radar_backend.adapters import database_inputs, frontend_inputs
+    from radar_core.storage import primary
 
-    tracking = prior_tracking()
     documents = {
-        "data/twitch_tracking.json": tracking,
-        "data/steam_upcoming.json": {"version": 2, "count": 0, "games": [], "generated_at": STAMP},
+        database_inputs.TRACKING: prior_tracking(),
+        database_inputs.CATALOG: {"version": 2, "count": 0, "games": [], "generated_at": STAMP},
+        database_inputs.MAPPING: {"schema_version": 1, "updated_at": None, "games": {}},
+        database_inputs.DISCOVERY: {"schema_version": 1, "updated_at": None, "games": {}},
     }
-    trace = []
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **documents})
+    reads, read_files = [], primary.read_files
 
-    def run(arguments, **options):
-        trace.append(("head", arguments, options))
-        return SimpleNamespace(stdout=COMMIT + "\trefs/heads/main\n")
+    def traced(source, paths, **options):
+        reads.append((source, list(paths), options))
+        return read_files(source, paths, **options)
 
-    def open_url(request, *, timeout):
-        trace.append(("blob", request.full_url, request.headers, timeout))
-        assert "/" + COMMIT + "/" in request.full_url
-        path = request.full_url.split(COMMIT + "/", 1)[1]
-        if path not in documents:
-            raise HTTPError(request.full_url, 404, "absent bootstrap", {}, None)
-        return io.BytesIO(json.dumps(documents[path]).encode())
-
-    monkeypatch.setattr(frontend_inputs, "subprocess", SimpleNamespace(run=run))
-    monkeypatch.setattr(frontend_inputs, "urlopen", open_url)
-    monkeypatch.setattr(frontend_inputs, "datetime", FrozenDateTime)
+    monkeypatch.setattr(primary, "read_files", traced)
+    monkeypatch.setattr(database_inputs, "datetime", FrozenDateTime)
     before = deepcopy(documents)
     bundle = frontend_inputs.load_published_inputs()
-    assert bundle["source_commit"] == bundle["steam_catalog"]["_source_commit"] == COMMIT
+    head = fixtures.head(database)
+    assert bundle["source_snapshot"] == bundle["steam_catalog"]["_source_snapshot"]
+    assert bundle["source_snapshot"]["manifest_digest"] == head["manifest_digest"]
+    assert bundle["tracking_state"] == documents[database_inputs.TRACKING]
     assert (
         bundle["steam_mapping_state"]
         == bundle["steam_discovery_state"]
         == {"schema_version": 1, "updated_at": None, "games": {}}
     )
-    assert len([row for row in trace if row[0] == "head"]) == 1
-    # Store facts (optional: absent here) are read from the same revision.
-    assert [row[1].split(COMMIT + "/", 1)[1] for row in trace if row[0] == "blob"] == [
-        frontend_inputs.TRACKING_PATH,
-        frontend_inputs.STEAM_PATH,
+    # One read returns all four inputs and the optional store facts (absent here).
+    assert reads == [(fixtures.FRONTEND, [
+        database_inputs.TRACKING,
+        database_inputs.CATALOG,
+        database_inputs.MAPPING,
+        database_inputs.DISCOVERY,
         "data/store_facts.json",
-        frontend_inputs.MAPPING_PATH,
-        frontend_inputs.DISCOVERY_PATH,
-    ]
-    assert all(row[3] == 20 for row in trace if row[0] == "blob")
+    ], {})]
     assert documents == before

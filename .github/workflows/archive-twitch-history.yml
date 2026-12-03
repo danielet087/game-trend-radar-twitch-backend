@@ -4,11 +4,11 @@ run-name: "Archive Twitch history | keep=${{ inputs.keep_days || 3 }}d | prune=$
 # Raw day files are the complete hourly record and were most of the published
 # site. Each finished day (older than the newest keep_days Taipei days) is
 # first copied to a monthly GitHub Release, verified after upload and listed in
-# its manifest. Then, through the normal database-first publication, the site
-# drops each archived day whose bytes match the manifest, whose archived copy
-# verifies again and whose closing view exists. Once the Twitch views flag
-# (data/publication/twitch_views.json) moves the views to the database, both
-# jobs read and change the database-only views source instead. The owner
+# its manifest. Then the site drops each archived day whose bytes match the
+# manifest, whose archived copy verifies again and whose closing view exists.
+# Both jobs read and change the database: the database-only views source since
+# the Twitch views flag (data/publication/twitch_views.json) moved the views
+# there, the frontend source before that. Nothing is cloned or pushed. The owner
 # approved the daily removal on 2026-11-16. The Cloudflare scheduler dispatches it at 03:30 Taipei;
 # GitHub's best-effort cron stays as a fallback.
 on:
@@ -47,7 +47,6 @@ concurrency:
 
 jobs:
   archive:
-    if: vars.RADAR_DATABASE_MIGRATION_PAUSE != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -56,24 +55,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Until the Twitch views flag moves them, the day files are read from
-      # this checkout; afterwards from the database-only views source.
-      - name: Read the published day files
-        uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar
-          path: frontend
-          persist-credentials: false
-          sparse-checkout: |
-            data/twitch_history
-            data/publication/twitch_views.json
-          sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Test archive rules
+        env:
+          # The tests use SQLite; they must never be able to reach the database.
+          TURSO_DATABASE_URL: ''
+          TURSO_AUTH_TOKEN: ''
         run: python -m pytest -q -p no:cacheprovider tests/test_archive_twitch_history.py
       - name: Copy finished days to releases
         env:
@@ -81,11 +72,11 @@ jobs:
           KEEP_DAYS: ${{ inputs.keep_days || 3 }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python -m scripts.archive_twitch_history --frontend frontend --keep-days "$KEEP_DAYS"
+        run: python -m scripts.archive_twitch_history --keep-days "$KEEP_DAYS"
 
   prune:
     needs: archive
-    if: vars.RADAR_DATABASE_MIGRATION_PAUSE != '1' && (inputs.prune || 'apply') != 'skip'
+    if: (inputs.prune || 'apply') != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Shares the Twitch publication lane with the hourly collector.
@@ -102,16 +93,17 @@ jobs:
           cache: pip
       - run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Test archive and removal rules
+        env:
+          TURSO_DATABASE_URL: ''
+          TURSO_AUTH_TOKEN: ''
         run: python -m pytest -q -p no:cacheprovider tests/test_archive_twitch_history.py tests/test_prune_twitch_history.py tests/test_twitch_history_views.py
       - name: Remove archived days from the site
         env:
           GH_TOKEN: ${{ github.token }}
           KEEP_DAYS: ${{ inputs.keep_days || 3 }}
           MODE: ${{ inputs.prune || 'apply' }}
-          RADAR_DATABASE_PRIMARY: ${{ vars.RADAR_DATABASE_PRIMARY || '0' }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          FRONTEND_REPO_TOKEN: ${{ secrets.FRONTEND_REPO_TOKEN }}
         run: |
           args=(--keep-days "$KEEP_DAYS")
           if [ "$MODE" = "apply" ]; then args+=(--apply); fi

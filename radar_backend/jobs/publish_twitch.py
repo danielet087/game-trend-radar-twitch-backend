@@ -1,26 +1,26 @@
-"""Publication composition: secure Git adapter and acknowledged job receipt."""
+"""Publication composition: a database workspace and an acknowledged job receipt."""
 from __future__ import annotations
 
 import argparse
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 from typing import Mapping
 
 from radar_core.jobs import JobResult, JobStatus
-from radar_core.publication import PublicationError, SubprocessGitRepository
+from radar_core.publication import PublicationError
 from radar_core.storage.sql import StorageError
 from radar_backend.publication.twitch import freeze_snapshot, input_kind, publish_snapshot
 from radar_backend.state.json_snapshot import write_json
 
-FRONTEND_URL = "https://github.com/danielet087/game-trend-radar.git"
-ROOT = Path(__file__).resolve().parents[2]
+FRONTEND = "danielet087/game-trend-radar"
 
 
 def run_publication_job(
     snapshot: str | Path, environment: Mapping[str, str], *, receipt_output: str | Path | None = None,
 ) -> dict:
+    from radar_core.storage.workspace import DatabaseWorkspace
+
     source = Path(snapshot).resolve()
     output = (Path(receipt_output) if receipt_output is not None else
               source.with_name("twitch_publication.json")).resolve()
@@ -29,26 +29,13 @@ def run_publication_job(
     # A failed recovery attempt must not leave an older successful artifact
     # at the path the current workflow will upload.
     output.unlink(missing_ok=True)
-    if not environment.get("FRONTEND_REPO_TOKEN", "").strip():
-        raise SystemExit("FRONTEND_REPO_TOKEN is not configured; no data published.")
     payload = freeze_snapshot(source)
+    # A temporary folder holds the frontend source's newest database snapshot;
+    # a newer write by another collector makes the commit retry from the latest one.
     with tempfile.TemporaryDirectory(
         prefix="radar-twitch-publish.", dir=environment.get("RUNNER_TEMP") or None,
     ) as temporary:
-        frontend = Path(temporary) / "frontend"
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "--branch", "main", FRONTEND_URL, str(frontend)],
-            check=True, env=dict(environment),
-        )
-        for key, value in (("user.name", "github-actions[bot]"),
-                           ("user.email", "41898282+github-actions[bot]@users.noreply.github.com")):
-            subprocess.run(["git", "-C", str(frontend), "config", key, value],
-                           check=True, env=dict(environment))
-        repository = SubprocessGitRepository(
-            frontend, disposable_checkout=True,
-            environment=environment,
-            push_command_prefix=("bash", str(ROOT / "scripts/git_frontend_auth.sh")),
-        )
+        repository = DatabaseWorkspace(temporary, FRONTEND, disposable_workspace=True)
         receipt = publish_snapshot(payload, repository)
     result = {
         **receipt.to_dict(),
@@ -61,12 +48,13 @@ def run_publication_job(
             input_revision=receipt.input_revision,
         ).to_dict(),
     }
-    # The actual accepted Git revision is available only after push. Keep it
-    # outside that checkout so it cannot create a circular commit identity.
+    # The committed revision is known only after the database accepts the
+    # commit. The receipt stays outside the published files, so it cannot
+    # create a circular revision.
     write_json(result, output)
     if receipt.attempts > 1:
-        print(f"Push rejected; retrying against latest frontend succeeded on attempt {receipt.attempts}.")
-    print(f"Published Twitch snapshot at frontend {receipt.published_revision}.")
+        print(f"The database changed during publication; attempt {receipt.attempts} succeeded on the latest snapshot.")
+    print(f"Published Twitch snapshot to the database at {receipt.published_revision}.")
     return result
 
 
@@ -77,8 +65,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         run_publication_job(args.snapshot, os.environ, receipt_output=args.receipt_output)
-    except (ValueError, OSError, subprocess.SubprocessError, PublicationError, StorageError) as error:
-        raise SystemExit(f"Twitch publication failed ({type(error).__name__}); collected JSON remains unchanged.") from None
+    except (ValueError, OSError, PublicationError, StorageError) as error:
+        # A storage code (LEASE_BUSY, STALE_GENERATION, ...) is a constant, never a credential.
+        kind = type(error).__name__ + (f" {error.code}" if isinstance(error, StorageError) else "")
+        raise SystemExit(f"Twitch publication failed ({kind}); collected JSON remains unchanged.") from None
 
 
 if __name__ == "__main__":

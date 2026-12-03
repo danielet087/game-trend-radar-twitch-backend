@@ -3,13 +3,12 @@ import json
 
 import pytest
 
-from radar_core.publication import SubprocessGitRepository
-from radar_core.storage import documents, primary, primary_store
-from radar_core.storage.sql import SqliteClient, StorageError
+from radar_core.storage import primary, primary_store
+from radar_core.storage.sql import StorageError
 from radar_backend.publication.twitch import merge_frozen_snapshot, publish_snapshot
 from radar_backend.state import twitch_views_store as views
-from tests.test_standalone import git
-from tests.test_twitch_publication import durable_payload, read_remote, repository  # noqa: F401
+from tests import database as fixtures
+from tests.test_twitch_publication import durable_payload, later_payload
 
 VIEWS = views.REPOSITORY + "@" + views.BRANCH
 SEED = {
@@ -19,14 +18,10 @@ SEED = {
 
 
 @pytest.fixture
-def database(tmp_path, monkeypatch):
-    client = SqliteClient(tmp_path / "radar.sqlite")
-    documents.initialize(client)
-    primary_store.bootstrap_primary(client, VIEWS, SEED, "seed")
-    monkeypatch.setattr(primary, "client", lambda: client)
-    monkeypatch.setenv("RADAR_DATABASE_PRIMARY", "1")
-    yield client
-    client.close()
+def database(database):
+    """The shared database with a small views source."""
+    fixtures.seed(database, VIEWS, SEED)
+    return database
 
 
 def stored(client):
@@ -49,12 +44,9 @@ def test_the_flag_file_selects_the_stage_and_a_bad_flag_stops(tmp_path):
 
 
 def test_the_database_flag_is_read_from_the_frontend_source(database):
-    frontend = views.REPOSITORY + "@" + views.FRONTEND_BRANCH
-    primary_store.bootstrap_primary(database, frontend, {"data/catalog.json": b"{}"}, "frontend")
+    fixtures.seed(database, fixtures.FRONTEND, {"data/catalog.json": b"{}"})
     assert views.mode_in_database() == "mirror"
-    head = primary_store.read_files(database, frontend, paths=())[0]
-    primary_store.publish_patch(database, frontend, base_generation=head["generation"],
-                                changed={views.FLAG: FLAG_BYTES}, operation_id="flag", projection_required=False)
+    fixtures.commit(database, {views.FLAG: FLAG_BYTES})
     assert views.mode_in_database() == "primary"
 
 
@@ -149,36 +141,40 @@ def test_mirror_mode_copies_merged_views_and_a_failure_only_warns(database, tmp_
     assert "Twitch views mirror not updated (LEASE_WAIT)" in capsys.readouterr().out
 
 
-def test_mirror_mode_is_inert_without_the_database(tmp_path, monkeypatch):
-    monkeypatch.delenv("RADAR_DATABASE_PRIMARY", raising=False)
-    monkeypatch.setattr(views, "sync", lambda *a, **k: pytest.fail("no database in this mode"))
+def test_without_a_database_the_mirror_only_warns_and_the_primary_stage_stops(tmp_path, capsys):
     root = tmp_path / "checkout"
     root.mkdir()
     merge_frozen_snapshot(durable_payload(), root, source_revision="c" * 64, payload_revision="d" * 64)
-    with pytest.raises(ValueError):
+    assert "Twitch views mirror not updated (INVALID_CONFIG)" in capsys.readouterr().out
+    assert "data/twitch_series/index.json" in views.local_views(root)
+    live = (root / "data/twitch_live.json").read_bytes()
+    with pytest.raises(StorageError) as unreachable:
         merge_frozen_snapshot(durable_payload(), root, source_revision="c" * 64, payload_revision="d" * 64,
                               views_mode="primary")
+    assert unreachable.value.code == "INVALID_CONFIG"
+    assert (root / "data/twitch_live.json").read_bytes() == live
+    with pytest.raises(ValueError, match="Unknown Twitch views mode"):
+        merge_frozen_snapshot(durable_payload(), root, source_revision="c" * 64, payload_revision="d" * 64,
+                              views_mode="git")
 
 
-def test_primary_mode_reads_and_writes_the_database_and_drops_views_from_git(database, repository, monkeypatch):
-    remote, _, checkout = repository
-    # First publish in mirror mode puts the views into Git, as today.
-    monkeypatch.setattr("radar_core.storage.primary.git_primary", lambda *a, **k: None)
-    publish_snapshot(durable_payload(), SubprocessGitRepository(checkout, disposable_checkout=True), views_mode="mirror")
-    tracked = git("--git-dir", remote, "ls-tree", "-r", "--name-only", "main").splitlines()
-    assert "data/twitch_history/2026-09-29.json" in tracked
-    # An old closing view that exists only in the database must survive the primary run.
+def test_primary_mode_reads_and_writes_the_views_source_and_drops_views_from_the_frontend(database, tmp_path):
+    fixtures.seed(database, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
+    # First publish in mirror mode puts the views into the frontend source, as before the move.
+    publish_snapshot(durable_payload(), fixtures.workspace(tmp_path), views_mode="mirror")
+    assert "data/twitch_history/2026-09-29.json" in fixtures.head(database)["manifest"]
+    # An old closing view that exists only in the views source must survive the primary run.
     old_close = "data/twitch_history_close/2026-09-01.json"
     assert old_close not in stored(database)
-    primary_store.publish_patch(database, VIEWS, base_generation=primary_store.read_files(database, VIEWS, paths=())[0]["generation"],
-        changed={old_close: b'{"kept": true}'}, operation_id="old-close-view", projection_required=False)
-    receipt = publish_snapshot(durable_payload(), SubprocessGitRepository(checkout, disposable_checkout=True),
-                               views_mode="primary")
-    tracked = git("--git-dir", remote, "ls-tree", "-r", "--name-only", "main").splitlines()
-    assert not any(views.is_view(path) for path in tracked)
-    assert "data/twitch_live.json" in tracked and "data/twitch_collection_status.json" in tracked
-    assert receipt.changed is True
+    fixtures.commit(database, {old_close: b'{"kept": true}'}, source=VIEWS)
+    # The next hour's census runs in the primary stage.
+    receipt = publish_snapshot(later_payload(), fixtures.workspace(tmp_path), views_mode="primary")
+    held = fixtures.head(database)["manifest"]
+    assert not any(views.is_view(path) for path in held)
+    assert "data/twitch_live.json" in held and "data/twitch_collection_status.json" in held
+    assert receipt.changed is True and receipt.published_revision == fixtures.head(database)["manifest_digest"]
     after = stored(database)
     assert after[old_close] == b'{"kept": true}'
-    assert json.loads(after["data/twitch_history/2026-09-29.json"])["date"] == "2026-09-29"
-    assert read_remote(remote, "data/twitch_collection_status.json")["collection_complete"] is True
+    assert set(json.loads(after["data/twitch_history/2026-09-29.json"])["hours"]) == {
+        "2026-09-28T16:00:00Z", "2026-09-28T18:00:00Z"}
+    assert fixtures.stored_json(database, "data/twitch_collection_status.json")["target_slot"] == "2026-09-28T18:00:00Z"

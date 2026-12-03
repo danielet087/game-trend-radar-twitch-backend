@@ -3,19 +3,23 @@
 from datetime import datetime, timedelta, timezone
 import json
 import math
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
 
+from radar_core.storage import primary
+from radar_core.storage.sql import StorageError
 from radar_backend.adapters import twitch_audience as audience
 from radar_backend.application import twitch_audience as application
 from radar_backend.domain import twitch_audience as rules
 from radar_backend.domain.twitch_newness import parse_timestamp, timestamp
 from radar_backend.state import twitch_followers as cache
+from tests import database as fixtures
 
 NOW = datetime(2026, 10, 9, 12, tzinfo=timezone.utc)
+# The follower totals of the last 24 hours are one database document.
+pytestmark = pytest.mark.usefixtures("followers")
 
 
 class Response:
@@ -149,13 +153,11 @@ def test_permission_and_rate_limit_failures_stop_without_retry_or_credentials(
     assert "private-token" not in caplog.text
     assert "credential-must-not-appear" not in caplog.text
     assert resolver.save()
-    assert json.loads(resolver.cache_path.read_text())["followers"] == {}
+    assert fixtures.followers() == {}
 
 
 def test_cache_is_available_after_budget_exhaustion_and_ids_stay_local(tmp_path):
-    (tmp_path / "followers.json").write_text(
-        json.dumps({"schema_version": 1, "followers": {"2": record(), "٣": record()}})
-    )
+    fixtures.put_followers({"2": record(), "٣": record()})
     resolver, client = lookup(tmp_path, [2500], max_calls=1)
     metrics = audience.filtered_metrics([stream(1, 100), stream(3, 50), stream(2, 10)], resolver)
     assert metrics["status"] == "partial" and metrics["median_viewer_count"] is None
@@ -163,7 +165,8 @@ def test_cache_is_available_after_budget_exhaustion_and_ids_stay_local(tmp_path)
     assert len(client.requests) == 1 and "٣" not in resolver.cache
     assert '"user_id"' not in json.dumps(metrics)
     assert resolver.save()
-    assert set(json.loads(resolver.cache_path.read_text())["followers"]) == {"1", "2"}
+    # The store keeps every fresh row it holds; the resolver never read the third one.
+    assert set(fixtures.followers()) == {"1", "2", "٣"}
 
 
 def test_http_receives_only_remaining_shared_deadline_and_updates_pacing_in_finally(tmp_path):
@@ -215,26 +218,26 @@ def test_success_after_failure_resets_streak_and_checkpoint_50_keeps_fresh_succe
         assert resolver.resolve(str(user)) == 2001
     assert resolver.failures == 1 and resolver.consecutive_failures == 0
     assert resolver.successes == 50 and resolver.checkpoints_saved == 1
-    saved = json.loads(resolver.cache_path.read_text())
-    assert len(saved["followers"]) == 50 and "1" not in saved["followers"]
-    assert saved["schema_version"] == 1 and client._last_request_at == 5
+    saved = fixtures.followers()
+    assert len(saved) == 50 and "1" not in saved
+    assert client._last_request_at == 5
 
 
-def test_atomic_replace_failure_keeps_old_cache_and_removes_temporary(tmp_path, monkeypatch):
+def test_a_failed_database_write_is_an_error_and_keeps_the_stored_cache(tmp_path, monkeypatch):
+    fixtures.put_followers({"9": record(3000)})
     resolver, _ = lookup(tmp_path, [2001])
     assert resolver.resolve("1") == 2001
-    resolver.cache_path.write_text("old content")
-    attempts = []
 
-    def fail_replace(source, target):
-        attempts.append((Path(source), Path(target)))
-        raise OSError("private-token")
+    def refused(*args, **kwargs):
+        raise StorageError("LEASE_BUSY", "private-token")
 
-    monkeypatch.setattr(audience.os, "replace", fail_replace)
-    assert resolver.save() is False
-    assert resolver.cache_path.read_text() == "old content"
-    assert len(attempts) == 1 and not attempts[0][0].exists()
-    assert list(tmp_path.glob(".followers-*.tmp")) == []
+    monkeypatch.setattr(primary, "write_files", refused)
+    with pytest.raises(StorageError) as failure:
+        resolver.save()
+    assert failure.value.code == "LEASE_BUSY"
+    assert fixtures.followers() == {"9": record(3000)}
+    # Nothing is written beside the unused --followers-cache path either.
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_application_can_run_with_all_time_transport_and_cache_ports_in_memory():
@@ -281,7 +284,7 @@ def test_priority_changes_lookup_order_without_reordering_candidates_and_saves(t
     assert [row["game_id"] for row in rows] == ["1", "2", "3"]
     assert summary["complete_categories"] == 2 and summary["partial_categories"] == 1
     assert summary["cache_saved"] is True
-    assert set(json.loads(resolver.cache_path.read_text())["followers"]) == {"2", "3"}
+    assert set(fixtures.followers()) == {"2", "3"}
 
 
 def test_attach_always_saves_and_propagates_unexpected_metric_exception(tmp_path, monkeypatch):
@@ -305,10 +308,20 @@ def test_attach_always_saves_and_propagates_unexpected_metric_exception(tmp_path
     [None, [], {}, {"schema_version": 2, "followers": {}}, {"schema_version": 1, "followers": []}],
 )
 def test_cache_shape_validation_is_owned_by_state(tmp_path, payload):
-    path = tmp_path / "cache.json"
-    path.write_text(json.dumps(payload))
-    with pytest.raises(ValueError, match="Invalid follower cache"):
-        cache.load(path, json_module=json)
+    fixtures.commit(primary.client(), {cache.DATABASE_PATH: payload}, source=fixtures.TWITCH)
+    with pytest.raises(StorageError) as invalid:
+        cache.load(json_module=json)
+    assert invalid.value.code == "INVALID_FOLLOWER_CACHE"
+    # A document that is not a follower cache stops the collection; it is never treated as empty.
+    with pytest.raises(StorageError):
+        lookup(tmp_path)
+
+
+def test_a_missing_cache_document_is_the_first_use(tmp_path):
+    assert fixtures.followers() is None
+    assert cache.load(json_module=json) == {"schema_version": 1, "followers": {}}
+    resolver, _ = lookup(tmp_path, [2001])
+    assert resolver.cache == {} and resolver.resolve("1") == 2001
 
 
 def test_legacy_resolver_uses_patched_runtime_helpers_after_construction(tmp_path, monkeypatch):

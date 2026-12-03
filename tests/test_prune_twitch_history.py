@@ -2,9 +2,12 @@
 import gzip
 import json
 
+import pytest
+
 from radar_backend.state.twitch_history_views import CLOSE_PATH, HISTORY_PATH, project_history_views
 from scripts.archive_twitch_history import archive
 from scripts.prune_twitch_history import Verifier, plan, prune
+from tests import database as fixtures
 from tests.test_archive_twitch_history import MemoryReleases
 
 
@@ -60,22 +63,26 @@ def test_a_missing_release_keeps_every_day(tmp_path):
     assert (root / HISTORY_PATH / "2026-11-01.json").exists()
 
 
-def test_after_the_move_archived_days_leave_the_database_views_source(tmp_path, monkeypatch):
-    from radar_core.storage import documents, primary, primary_store
-    from radar_core.storage.sql import SqliteClient, StorageError
-    from radar_backend.state import twitch_views_store as views
-    from scripts.prune_twitch_history import prune_database
+DAYS = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
 
-    days = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]
+
+def archived_site(tmp_path, days=DAYS):
+    """Day files with their closing views, archived except the newest three."""
     root = site(tmp_path / "views", days)
     releases = MemoryReleases()
     archive(root / HISTORY_PATH, releases, keep_days=3)
+    return root, releases
+
+
+def test_after_the_move_archived_days_leave_the_database_views_source(database, tmp_path, monkeypatch):
+    from radar_core.storage import primary
+    from radar_core.storage.sql import StorageError
+    from radar_backend.state import twitch_views_store as views
+    from scripts.prune_twitch_history import prune_database
+
+    root, releases = archived_site(tmp_path)
     (root / CLOSE_PATH / "2026-11-02.json").unlink()
-    client = SqliteClient(tmp_path / "radar.sqlite")
-    documents.initialize(client)
-    source = views.REPOSITORY + "@" + views.BRANCH
-    primary_store.bootstrap_primary(client, source, views.local_views(root), "seed")
-    monkeypatch.setattr(primary, "client", lambda: client)
+    fixtures.seed(database, fixtures.VIEWS, views.local_views(root))
 
     dry = prune_database(Verifier(releases, tmp_path / "a"), 3, apply=False, payload_revision=None, work=tmp_path / "w1")
     assert dry["remove"] == ["2026-11-01"] and dry["kept"] == {"2026-11-02": "no usable closing view"}
@@ -92,7 +99,60 @@ def test_after_the_move_archived_days_leave_the_database_views_source(tmp_path, 
     monkeypatch.setattr(primary, "write_files", stale_once)
     done = prune_database(Verifier(releases, tmp_path / "b"), 3, apply=True, payload_revision="9" * 64, work=tmp_path / "w2")
     assert done["remove"] == ["2026-11-01"] and done["generation"] == 2 and calls == [1, 1]
-    left = primary_store.read_files(client, source)[1]
+    left = fixtures.stored(database, fixtures.VIEWS)
     assert f"{HISTORY_PATH}2026-11-01.json" not in left and f"{HISTORY_PATH}2026-11-02.json" in left
     assert f"{CLOSE_PATH}2026-11-01.json" in left  # The closing view outlives the raw file.
-    client.close()
+
+
+@pytest.fixture
+def command(monkeypatch, tmp_path):
+    """The prune command against in-memory releases, as one workflow run."""
+    from scripts import prune_twitch_history
+
+    monkeypatch.setenv("GITHUB_SHA", "c" * 40)
+    monkeypatch.setenv("GITHUB_RUN_ID", "1")
+    for name in ("GITHUB_STEP_SUMMARY", "FRONTEND_REPO_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+
+    def run(releases, *arguments):
+        monkeypatch.setattr(prune_twitch_history, "Releases", lambda repository: releases)
+        return prune_twitch_history.main(["--keep-days", "3", "--repository", "owner/archive", *arguments])
+
+    return run
+
+
+def test_the_command_prunes_the_views_source_and_never_touches_the_frontend_source(database, tmp_path, command, capsys):
+    from radar_backend.state import twitch_views_store as views
+
+    root, releases = archived_site(tmp_path)
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, views.FLAG: fixtures.VIEWS_FLAG})
+    fixtures.seed(database, fixtures.VIEWS, views.local_views(root))
+    assert command(releases) == 0
+    assert "Would remove 2 archived day file(s)" in capsys.readouterr().out
+    assert fixtures.head(database, fixtures.VIEWS)["generation"] == 1
+    assert command(releases, "--apply") == 0
+    assert "Removed 2 archived day file(s)" in capsys.readouterr().out
+    left = fixtures.head(database, fixtures.VIEWS)["manifest"]
+    assert sorted(path for path in left if path.startswith(HISTORY_PATH)) == [
+        f"{HISTORY_PATH}{day}.json" for day in DAYS[2:]]
+    assert all(f"{CLOSE_PATH}{day}.json" in left for day in DAYS)
+    assert fixtures.head(database)["generation"] == 1
+
+
+def test_before_the_move_the_command_prunes_the_frontend_source_in_the_database(database, tmp_path, command, capsys):
+    from radar_backend.state import twitch_views_store as views
+
+    root, releases = archived_site(tmp_path)
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **views.local_views(root)})
+    assert command(releases) == 0
+    assert "Would remove 2 archived day file(s)" in capsys.readouterr().out
+    assert fixtures.head(database)["generation"] == 1
+    assert command(releases, "--apply") == 0
+    output = capsys.readouterr().out
+    head = fixtures.head(database)
+    assert f"Published to the database at {head['manifest_digest']} (changed=True)." in output
+    assert fixtures.last_change(database) == {f"{HISTORY_PATH}2026-11-01.json", f"{HISTORY_PATH}2026-11-02.json"}
+    assert sorted(path for path in head["manifest"] if path.startswith(HISTORY_PATH)) == [
+        f"{HISTORY_PATH}{day}.json" for day in DAYS[2:]]
+    assert all(f"{CLOSE_PATH}{day}.json" in head["manifest"] for day in DAYS)
+    assert fixtures.stored(database)[fixtures.CATALOG] == fixtures.FRONTEND_SEED[fixtures.CATALOG]

@@ -1,7 +1,7 @@
-"""Recheck published data inside the workflow's shared concurrency lock.
+"""Recheck the published receipt inside the workflow's shared concurrency lock.
 
-Only the standard library is used. Read immutable frontend blobs at the current
-git HEAD so a cached branch URL cannot cause a second full collection.
+The receipt is read from the database commit, which does not wait for the
+hourly site deploy, so a queued run cannot collect the same hour twice.
 """
 from __future__ import annotations
 
@@ -14,45 +14,35 @@ if __package__ in {None, ""}:
 from datetime import datetime, timezone
 import json
 import os
-import re
-import subprocess
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from radar_backend.domain.time import hour_slot, parse_time, validate_slot
 
 FRONTEND = "danielet087/game-trend-radar"
 
 
-def published_slot(payload: dict | None, *, receipt: bool, now: datetime) -> str | None:
+def published_slot(payload: dict | None, *, now: datetime) -> str | None:
+    """The hour the published receipt measured; None before the first publication."""
     if payload is None:
         return None
     if not isinstance(payload, dict):
         raise ValueError("Published JSON must be an object")
-    if receipt:
-        if payload.get("schema_version") != 1 or payload.get("collection_complete") is not True:
-            raise ValueError("Invalid publication receipt")
-        start = parse_time(payload.get("collection_started_at"))
-        completed = parse_time(payload.get("completed_at"))
-        if payload.get("generated_at") != payload.get("completed_at"):
-            raise ValueError("Receipt completion timestamps disagree")
-        observed = validate_slot(payload.get("observed_slot", ""))
-        target = parse_time(validate_slot(payload.get("target_slot", "")))
-        if observed != hour_slot(start) or target > start:
-            raise ValueError("Receipt slot does not match actual collection")
-    else:
-        if payload.get("schema_version") != 2 or payload.get("coverage", {}).get("collection_complete") is not True:
-            raise ValueError("Invalid latest collection")
-        start = parse_time(payload.get("collection_started_at"))
-        completed = parse_time(payload.get("generated_at"))
-        observed = hour_slot(start)
+    if payload.get("schema_version") != 1 or payload.get("collection_complete") is not True:
+        raise ValueError("Invalid publication receipt")
+    start = parse_time(payload.get("collection_started_at"))
+    completed = parse_time(payload.get("completed_at"))
+    if payload.get("generated_at") != payload.get("completed_at"):
+        raise ValueError("Receipt completion timestamps disagree")
+    observed = validate_slot(payload.get("observed_slot", ""))
+    target = parse_time(validate_slot(payload.get("target_slot", "")))
+    if observed != hour_slot(start) or target > start:
+        raise ValueError("Receipt slot does not match actual collection")
     if start > completed or completed > now:
         raise ValueError("Invalid or future publication timestamps")
     return observed
 
 
 def decide(*, now: datetime, requested_slot: str = "", source: str = "manual",
-           force: bool = False, receipt: dict | None = None, latest: dict | None = None) -> dict:
+           force: bool = False, receipt: dict | None = None) -> dict:
     if source not in {"cloudflare", "schedule", "manual"}:
         raise ValueError("Unknown trigger source")
     if force and source != "manual":
@@ -65,45 +55,23 @@ def decide(*, now: datetime, requested_slot: str = "", source: str = "manual",
     # An old queued request must not pretend to measure a missed historical hour.
     if target != current:
         return {**result, "reason": "stale_or_future_slot"}
-    observed = published_slot(receipt, receipt=True, now=now) if receipt is not None else published_slot(latest, receipt=False, now=now)
-    if observed == current and not force:
+    if published_slot(receipt, now=now) == current and not force:
         return {**result, "reason": "already_published"}
     return {**result, "should_collect": True, "reason": "manual_force" if force else "collection_due"}
 
 
-def load_published() -> tuple[dict | None, dict | None]:
+def load_published() -> dict:
     from radar_core.storage import primary
-    if primary.enabled():
-        # DB commit, independent of projection lag, is the duplicate-work guard.
-        return primary.read_json(FRONTEND + "@main", "data/twitch_collection_status.json"), None
-    remote = subprocess.run(
-        ["git", "ls-remote", f"https://github.com/{FRONTEND}.git", "refs/heads/main"],
-        check=True, capture_output=True, text=True, timeout=30,
-    ).stdout.strip().split()
-    if len(remote) != 2 or not re.fullmatch(r"[0-9a-f]{40}", remote[0]):
-        raise ValueError("Cannot resolve current frontend HEAD")
-
-    def read(path: str) -> dict | None:
-        url = f"https://raw.githubusercontent.com/{FRONTEND}/{remote[0]}/{path}"
-        try:
-            with urlopen(Request(url, headers={"User-Agent": "game-trend-radar-collection-guard"}), timeout=20) as response:
-                return json.load(response)
-        except HTTPError as error:
-            if error.code == 404:
-                return None
-            raise
-
-    receipt = read("data/twitch_collection_status.json")
-    return (receipt, None) if receipt is not None else (None, read("data/twitch_live.json"))
+    # A missing receipt or an unreadable database stops the run: neither is "no data yet".
+    return primary.read_json(FRONTEND + "@main", "data/twitch_collection_status.json")
 
 
 def main() -> None:
     event = os.environ.get("GITHUB_EVENT_NAME", "workflow_dispatch")
     source = "schedule" if event == "schedule" else os.environ.get("TRIGGER_SOURCE", "manual")
-    receipt, latest = load_published()
     decision = decide(now=datetime.now(timezone.utc), requested_slot=os.environ.get("TARGET_SLOT", ""),
                       source=source, force=os.environ.get("FORCE_COLLECTION", "false") == "true",
-                      receipt=receipt, latest=latest)
+                      receipt=load_published())
     print(json.dumps(decision))
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:

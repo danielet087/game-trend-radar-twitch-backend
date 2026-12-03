@@ -35,8 +35,9 @@ def load_inputs():
     proof = {"provider": "turso", "source_id": SOURCE,
              **{key: head[key] for key in ("revision", "manifest_digest", "generation")}}
     catalog = {**catalog, "_source_snapshot": proof}
+    # A Git commit is never the catalog's proof; the snapshot above is.
     catalog.pop("_source_commit", None)
-    return {"source_commit": None, "source_snapshot": proof, "tracking_state": tracking,
+    return {"source_snapshot": proof, "tracking_state": tracking,
             "steam_catalog": catalog,
             "steam_mapping_state": validate_persisted_mapping(documents[MAPPING]),
             "steam_discovery_state": validate_persisted_discovery(documents[DISCOVERY])}

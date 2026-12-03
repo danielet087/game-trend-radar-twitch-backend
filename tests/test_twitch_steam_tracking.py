@@ -14,6 +14,9 @@ from radar_backend.domain.twitch_tracking import prelaunch_only
 from tests.test_twitch_candidates import NOW, FakeClient, game, observed, page, registry, stream, stub_hints
 from tests.test_twitch_tracking import initial_state
 
+# The follower totals of the last 24 hours are one database document.
+pytestmark = pytest.mark.usefixtures("followers")
+
 
 def catalog(*rows):
     return {"version": 2, "generated_at": timestamp(NOW), "count": len(rows), "games": list(rows)}

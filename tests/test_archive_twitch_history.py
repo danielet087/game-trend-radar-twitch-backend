@@ -5,6 +5,7 @@ import json
 import pytest
 
 from scripts.archive_twitch_history import MANIFEST, archive, finished_days
+from tests import database as fixtures
 
 
 class MemoryReleases:
@@ -86,57 +87,54 @@ def test_a_recreated_day_with_fewer_hours_never_replaces_its_archive(tmp_path):
     assert releases.assets["twitch-history-2026-11"]["2026-11-01.json.gz"] == kept
 
 
-def test_after_the_move_finished_days_are_read_from_the_database(tmp_path, monkeypatch):
-    from radar_core.storage import documents, primary, primary_store
-    from radar_core.storage.sql import SqliteClient
-    from radar_backend.state import twitch_views_store as views
-    from scripts.archive_twitch_history import _archive_frontend
+def day_files(root, days):
+    history = write_days(root, days)
+    return {f"data/twitch_history/{path.name}": path.read_bytes() for path in history.glob("*.json")}
 
-    days = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]
-    history = write_days(tmp_path / "views", days)
-    client = SqliteClient(tmp_path / "radar.sqlite")
-    documents.initialize(client)
-    primary_store.bootstrap_primary(client, views.REPOSITORY + "@" + views.BRANCH,
-                                    {f"data/twitch_history/{p.name}": p.read_bytes() for p in history.glob("*.json")},
-                                    "seed")
-    # The frontend source holds no flag yet: the checkout's day files are read.
-    primary_store.bootstrap_primary(client, views.REPOSITORY + "@main",
-                                    {"data/catalog.json": b'{"games": []}'}, "seed")
-    monkeypatch.setattr(primary, "client", lambda: client)
-    frontend = tmp_path / "frontend"
-    write_days(frontend, ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"])
+
+def test_finished_days_are_read_from_wherever_the_views_flag_says_they_live(database, tmp_path):
+    from scripts.archive_twitch_history import _archive_database
+
+    moved_days = day_files(tmp_path / "views", ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"])
+    frontend_days = day_files(tmp_path / "frontend", ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"])
+    fixtures.seed(database, fixtures.VIEWS, moved_days)
+    # Before the move the day files are documents of the frontend source.
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **frontend_days})
     releases = MemoryReleases()
-    mirrored = _archive_frontend(frontend, releases, 3)
+    mirrored = _archive_database(releases, 3)
     assert mirrored["source"] == "frontend" and mirrored["archived"] == ["2026-10-01"]
-    (frontend / views.FLAG).parent.mkdir(parents=True)
-    (frontend / views.FLAG).write_bytes(views.flag_document(generation=1, files=4, raw_bytes=1, moved_at="x"))
-    moved = _archive_frontend(frontend, releases, 3)
+    assert mirrored["generation"] == 1
+    # The flag moves them: the same job now reads the database-only views source.
+    fixtures.commit(database, {fixtures.views.FLAG: fixtures.VIEWS_FLAG})
+    moved = _archive_database(releases, 3)
     assert moved["source"] == "database" and moved["generation"] == 1 and moved["archived"] == ["2026-11-01"]
     assert gzip.decompress(releases.assets["twitch-history-2026-11"]["2026-11-01.json.gz"]) == \
-        (history / "2026-11-01.json").read_bytes()
-    client.close()
+        moved_days["data/twitch_history/2026-11-01.json"]
+    # Archiving only reads the database.
+    assert fixtures.head(database, fixtures.VIEWS)["generation"] == 1 and fixtures.head(database)["generation"] == 2
 
 
-def test_without_the_flag_in_the_checkout_the_database_flag_decides(tmp_path, monkeypatch):
-    """After the frontend's Git drops its data, the sparse checkout has no flag."""
-    from radar_core.storage import documents, primary, primary_store
-    from radar_core.storage.sql import SqliteClient
-    from radar_backend.state import twitch_views_store as views
-    from scripts.archive_twitch_history import _archive_frontend
+def test_the_command_archives_from_the_database_without_a_frontend_checkout(database, tmp_path, monkeypatch, capsys):
+    from scripts import archive_twitch_history as command
 
-    days = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]
-    history = write_days(tmp_path / "views", days)
-    client = SqliteClient(tmp_path / "radar.sqlite")
-    documents.initialize(client)
-    primary_store.bootstrap_primary(client, views.REPOSITORY + "@" + views.BRANCH,
-                                    {f"data/twitch_history/{p.name}": p.read_bytes() for p in history.glob("*.json")},
-                                    "seed")
-    primary_store.bootstrap_primary(client, views.REPOSITORY + "@main", {
-        views.FLAG: views.flag_document(generation=1, files=4, raw_bytes=1, moved_at="x")}, "seed")
-    monkeypatch.setattr(primary, "client", lambda: client)
-    frontend = tmp_path / "frontend"
-    frontend.mkdir()
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, fixtures.views.FLAG: fixtures.VIEWS_FLAG})
+    fixtures.seed(database, fixtures.VIEWS, day_files(tmp_path / "views", [
+        "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]))
     releases = MemoryReleases()
-    moved = _archive_frontend(frontend, releases, 3)
-    assert moved["source"] == "database" and moved["archived"] == ["2026-11-01"]
-    client.close()
+    monkeypatch.setattr(command, "Releases", lambda repository: releases)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert command.main(["--keep-days", "3", "--repository", "owner/archive"]) == 0
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["archived"] == ["2026-11-01"] and report["source"] == "database"
+    assert "2026-11-01.json.gz" in releases.assets["twitch-history-2026-11"]
+    with pytest.raises(SystemExit):
+        command.main(["--frontend", "frontend", "--repository", "owner/archive"])
+
+
+def test_an_empty_history_archives_nothing(database):
+    from scripts.archive_twitch_history import _archive_database
+
+    fixtures.seed(database, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
+    report = _archive_database(MemoryReleases(), 3)
+    assert report["archived"] == [] and report["source"] == "frontend"

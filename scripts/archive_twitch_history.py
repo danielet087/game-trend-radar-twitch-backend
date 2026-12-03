@@ -10,8 +10,9 @@ so the manifest only lists days that can be restored byte for byte. An archived
 day is replaced only by a file that keeps every archived hour, so a day file
 recreated with fewer hours can never shrink its archived copy.
 
-With --frontend the day files come from the frontend checkout until the
-Twitch views flag moves them, then from the database-only views source.
+The day files are read from the database: from the database-only views source
+once the Twitch views flag has moved them, before that from the frontend
+source. With --history they come from a local folder instead.
 """
 from __future__ import annotations
 
@@ -154,50 +155,44 @@ def archive(history: Path, releases, *, keep_days: int = KEEP_DAYS) -> dict:
     return report
 
 
-def _views_mode(frontend: Path) -> str:
-    """The Twitch views flag of the checkout; without one, the database's copy.
-
-    The workflow checks out the flag with the day files. Once the frontend's
-    Git no longer holds its data (the site data lives in the database), the
-    checkout has no flag and the frontend source in the database decides.
-    """
-    from radar_backend.state import twitch_views_store as views_store
-
-    if (frontend / views_store.FLAG).is_file():
-        return views_store.views_mode(frontend)
-    return views_store.mode_in_database()
-
-
-def _archive_frontend(frontend: Path, releases, keep_days: int) -> dict:
+def _archive_database(releases, keep_days: int) -> dict:
     """Read the day files from wherever the Twitch views flag says they live."""
+    from radar_core.storage import primary
     from radar_backend.state import twitch_views_store as views_store
 
-    if _views_mode(frontend) == "mirror":
-        report = archive(frontend / "data/twitch_history", releases, keep_days=keep_days)
-        return {**report, "source": "frontend"}
+    history = "data/twitch_history/"
     with tempfile.TemporaryDirectory(prefix="twitch-history-views.") as temporary:
         root = Path(temporary)
-        head = views_store.read_into(root, ("data/twitch_history/",))
-        report = archive(root / "data/twitch_history", releases, keep_days=keep_days)
-    return {**report, "source": "database", "generation": head["generation"]}
+        if views_store.mode_in_database() == "primary":
+            head, source = views_store.read_into(root, (history,)), "database"
+        else:
+            # Before the move the day files are part of the frontend source.
+            head, files = primary.read_files(views_store.REPOSITORY, paths=(history,),
+                                             branch=views_store.FRONTEND_BRANCH)
+            for path, raw in files.items():
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
+            source = "frontend"
+        (root / history).mkdir(parents=True, exist_ok=True)
+        report = archive(root / history, releases, keep_days=keep_days)
+    return {**report, "source": source, "generation": head["generation"]}
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    where = parser.add_mutually_exclusive_group(required=True)
-    where.add_argument("--history", type=Path, help="data/twitch_history of a frontend checkout")
-    where.add_argument("--frontend", type=Path,
-                       help="frontend checkout holding data/twitch_history and the Twitch views flag")
+    parser.add_argument("--history", type=Path,
+                        help="A local folder of day files; without it they are read from the database")
     parser.add_argument("--keep-days", type=int, default=KEEP_DAYS)
     parser.add_argument("--repository", default=os.environ.get("GITHUB_REPOSITORY", ""))
     args = parser.parse_args(argv)
     if not args.repository:
         raise SystemExit("A GitHub repository for the releases is required")
     releases = Releases(args.repository)
-    if args.frontend:
-        report = _archive_frontend(args.frontend, releases, args.keep_days)
-    else:
+    if args.history:
         report = archive(args.history, releases, keep_days=args.keep_days)
+    else:
+        report = _archive_database(releases, args.keep_days)
     summary = (f"Archived {len(report['archived'])} day(s), {len(report['unchanged'])} already archived, "
                f"{report['kept_on_site']} newest day(s) not archived yet.")
     if report.get("source"):

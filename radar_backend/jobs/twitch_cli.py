@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verification-registry", default=str(REGISTRY_PATH))
     parser.add_argument("--release-dates", default=str(RELEASE_DATES_PATH), help="Dated Twitch originalReleaseDate export for the 14-day trial")
     parser.add_argument("--no-release-hints", action="store_true", help="Disable IGDB metadata and its 30-day collection filter")
-    parser.add_argument("--followers-cache", default=str(CACHE_PATH), help="Runner-local daily follower-total cache")
+    parser.add_argument("--followers-cache", default=str(CACHE_PATH), help="No longer read: the daily follower-total cache is kept in the database")
     parser.add_argument("--tracking-state", help="Persisted frontend tracking registry; required for scheduled collection")
     parser.add_argument("--steam-catalog", help="Curated Steam catalog from the same frontend commit as the tracking registry")
     parser.add_argument("--steam-mapping", help="Persisted Steam AppID / IGDB / Twitch ID mapping from that frontend commit")

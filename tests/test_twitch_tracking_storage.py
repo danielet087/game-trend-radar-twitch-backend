@@ -1,12 +1,12 @@
 from copy import deepcopy
-import io
 import json
-from types import SimpleNamespace
-from urllib.error import HTTPError
 
 import pytest
 
+from radar_core.storage import primary
+from radar_core.storage.sql import StorageError
 from scripts import load_twitch_tracking as loader
+from tests import database as fixtures
 from scripts.store_twitch_snapshot import merge_tracking_state, store_snapshot
 
 
@@ -151,32 +151,30 @@ def test_malformed_existing_registry_fails_before_history_or_latest_writes(tmp_p
     assert path.read_bytes() == before
 
 
-def test_registry_loader_pins_frontend_head_without_credentials(monkeypatch):
-    sha = "a" * 40
-    monkeypatch.setattr(loader.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=f"{sha}\trefs/heads/main\n"))
-    urls = []
-
-    def fetch(request, **kwargs):
-        urls.append(request.full_url)
-        assert not request.has_header("Authorization")
-        assert kwargs["timeout"] == 20
-        return io.BytesIO(json.dumps(tracking_state()).encode())
-
-    monkeypatch.setattr(loader, "urlopen", fetch)
+def test_registry_loader_reads_the_database_copy(database):
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, "data/twitch_tracking.json": tracking_state()})
     assert loader.load_published_tracking() == loader.validate_persisted_tracking(tracking_state())
-    assert urls == [f"https://raw.githubusercontent.com/{loader.FRONTEND}/{sha}/data/twitch_tracking.json"]
 
 
-@pytest.mark.parametrize("status", [404, 403, 429, 500])
-def test_unavailable_registry_never_resets_to_empty(monkeypatch, status):
-    monkeypatch.setattr(loader.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=f"{'a' * 40}\trefs/heads/main"))
-
-    def fail(*args, **kwargs):
-        raise HTTPError("url", status, "unavailable", {}, None)
-
-    monkeypatch.setattr(loader, "urlopen", fail)
-    with pytest.raises(HTTPError):
+def test_unavailable_registry_never_resets_to_empty(database, monkeypatch):
+    # No registry document in the source.
+    fixtures.seed(database, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
+    with pytest.raises(StorageError) as missing:
         loader.load_published_tracking()
+    assert missing.value.code == "FILE_NOT_FOUND"
+    # A database whose frontend source was never activated.
+    empty = fixtures.new_database()
+    monkeypatch.setattr(primary, "client", lambda: empty)
+    with pytest.raises(StorageError) as inactive:
+        loader.load_published_tracking()
+    assert inactive.value.code == "PRIMARY_NOT_ACTIVE"
+    empty.close()
+
+
+def test_without_database_credentials_the_registry_loader_stops():
+    with pytest.raises(StorageError) as unconfigured:
+        loader.load_published_tracking()
+    assert unconfigured.value.code == "INVALID_CONFIG"
 
 
 @pytest.mark.parametrize("state", [None, {}, {"schema_version": 1, "games": {}, "updated_at": None},

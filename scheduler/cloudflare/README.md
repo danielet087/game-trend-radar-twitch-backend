@@ -134,7 +134,7 @@ npx wrangler tail
 
 `secret put` 會在本機互動式詢問 token。第一次 `deploy` 至 `secret put` 完成之間，即使 Cron 已觸發也會因缺少 Secret 而停止，不會呼叫 GitHub。已有同一 token 的執行時 Secret 時，可略過 `secret put`。設定檔關閉 `workers.dev` 與預覽網址，包含單一正式 Cron 與七項 enable 清單；不需要自行新增 HTTP 路由。部署需要你自己的 Cloudflare 帳號授權。
 
-現有 `TWITCH_CLIENT_ID`、`TWITCH_CLIENT_SECRET`、`FRONTEND_REPO_TOKEN` 繼續留在 GitHub，**不必複製到 Cloudflare**。使用控制台或本機登入部署，也不必新增 Cloudflare API token 到 GitHub。
+現有 `TWITCH_CLIENT_ID`、`TWITCH_CLIENT_SECRET`、`TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN` 繼續留在 GitHub，**不必複製到 Cloudflare**。使用控制台或本機登入部署，也不必新增 Cloudflare API token 到 GitHub。
 
 ## 觀察與測試
 

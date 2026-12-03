@@ -1,4 +1,4 @@
-"""Authoritative follower cache, with legacy runner-local persistence."""
+"""The follower cache: one document in this repository's source of the primary database."""
 
 from __future__ import annotations
 
@@ -64,50 +64,10 @@ def _database_save(rows, json_module):
     raise StorageError("STALE_GENERATION", "Follower cache conflicts exceeded the bounded retry limit.")
 
 
-def load(cache_path, *, json_module):
-    if primary.enabled():
-        return _database_load(json_module)[1]
-    payload = json_module.loads(cache_path.read_text(encoding="utf-8"))
-    if (
-        not isinstance(payload, dict)
-        or payload.get("schema_version") != 1
-        or not isinstance(payload.get("followers"), dict)
-    ):
-        raise ValueError("Invalid follower cache")
-    return payload
+def load(*, json_module):
+    return _database_load(json_module)[1]
 
 
-def save(cache_path, rows, *, path_type, temporary_file, replace, json_module, warning) -> bool:
-    """Atomically persist fresh successes even when the lookup budget ended."""
-    if primary.enabled():
-        return _database_save(rows, json_module)
-    temporary = None
-    try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        with temporary_file(
-            "w",
-            encoding="utf-8",
-            dir=cache_path.parent,
-            prefix=".followers-",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temporary = path_type(handle.name)
-            json_module.dump(
-                {"schema_version": 1, "followers": rows},
-                handle,
-                separators=(",", ":"),
-                sort_keys=True,
-            )
-            handle.write("\n")
-        replace(temporary, cache_path)
-        return True
-    except OSError:
-        warning("Follower cache could not be saved; base metrics remain publishable")
-        return False
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+def save(rows, *, json_module) -> bool:
+    """Persist fresh successes even when the lookup budget ended."""
+    return _database_save(rows, json_module)
