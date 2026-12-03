@@ -1,16 +1,17 @@
 """Offline production input and publication race checks for dual sources."""
 from copy import deepcopy
 from datetime import datetime, timezone
-import io
 import json
 from pathlib import Path
 import re
-from types import SimpleNamespace
-from urllib.error import HTTPError
 
 import pytest
 
+from radar_core.storage import primary
+from radar_core.storage.sql import StorageError
+from radar_backend.adapters import database_inputs
 from scripts import load_twitch_tracking as loader
+from tests import database as fixtures
 from scripts.store_twitch_snapshot import merge_mapping_state, merge_tracking_state, store_snapshot
 from tests.test_twitch_tracking_storage import tracking_state, tracked_snapshot
 
@@ -33,40 +34,45 @@ def mapping_state(appid="100", at="2026-09-28T17:17:00Z", *, game_id="1"):
     }}}
 
 
-def set_frontend_head(monkeypatch):
-    sha = "b" * 40
-    monkeypatch.setattr(loader.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=f"{sha}\trefs/heads/main\n"))
-    return sha
+def input_documents(**changes):
+    """The four collection inputs as the frontend source stores them."""
+    documents = {database_inputs.TRACKING: tracking_state(), database_inputs.CATALOG: steam_catalog(),
+                 database_inputs.MAPPING: mapping_state(), database_inputs.DISCOVERY: discovery_bootstrap()}
+    names = {"tracking": database_inputs.TRACKING, "catalog": database_inputs.CATALOG,
+             "mapping": database_inputs.MAPPING, "discovery": database_inputs.DISCOVERY}
+    for name, value in changes.items():
+        if value is MISSING:
+            del documents[names[name]]
+        else:
+            documents[names[name]] = value
+    return documents
 
 
-def test_bundle_uses_one_immutable_commit_and_allows_only_missing_mapping_bootstrap(monkeypatch):
-    sha = set_frontend_head(monkeypatch)
-    urls = []
-    sources = {loader.TRACKING_PATH: tracking_state(), loader.STEAM_PATH: steam_catalog()}
+MISSING = object()
 
-    def fetch(request, **kwargs):
-        urls.append(request.full_url)
-        assert not request.has_header("Authorization")
-        assert f"/{sha}/" in request.full_url
-        path = request.full_url.split(f"/{sha}/", 1)[1]
-        if path in {loader.MAPPING_PATH, loader.DISCOVERY_PATH}:
-            raise HTTPError(request.full_url, 404, "not found", {}, None)
-        return io.BytesIO(json.dumps(sources[path]).encode())
 
-    monkeypatch.setattr(loader, "urlopen", fetch)
+def discovery_bootstrap():
+    return {"schema_version": 1, "updated_at": None, "games": {}}
+
+
+def test_bundle_is_read_from_one_database_snapshot(database):
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **input_documents()})
+    head = fixtures.head(database)
     bundle = loader.load_published_inputs()
-    assert bundle["source_commit"] == sha
-    assert bundle["steam_catalog"] == {**steam_catalog(), "_source_commit": sha}
-    assert bundle["steam_mapping_state"] == {"schema_version": 1, "updated_at": None, "games": {}}
-    assert bundle["steam_discovery_state"] == {"schema_version": 1, "updated_at": None, "games": {}}
-    assert len(urls) == 4
+    proof = {"provider": "turso", "source_id": fixtures.FRONTEND, "revision": head["revision"],
+             "manifest_digest": head["manifest_digest"], "generation": head["generation"]}
+    assert bundle["source_snapshot"] == proof
+    assert bundle["steam_catalog"] == {**steam_catalog(), "_source_snapshot": proof}
+    assert bundle["tracking_state"] == loader.validate_persisted_tracking(tracking_state())
+    assert bundle["steam_mapping_state"] == loader.validate_persisted_mapping(mapping_state())
+    assert bundle["steam_discovery_state"] == discovery_bootstrap()
+    # A Git commit is never the proof of a database read.
+    assert "source_commit" not in bundle and "_source_commit" not in bundle["steam_catalog"]
 
 
 @pytest.mark.parametrize("bad", [None, {}, {"schema_version": 1, "updated_at": None, "games": []}])
-def test_existing_corrupt_mapping_stops_bundle_without_creating_outputs(tmp_path, monkeypatch, bad):
-    sha = set_frontend_head(monkeypatch)
-    sources = {loader.TRACKING_PATH: tracking_state(), loader.STEAM_PATH: steam_catalog(), loader.MAPPING_PATH: bad}
-    monkeypatch.setattr(loader, "urlopen", lambda request, **k: io.BytesIO(json.dumps(sources[request.full_url.split(f"/{sha}/", 1)[1]]).encode()))
+def test_existing_corrupt_mapping_stops_bundle_without_creating_outputs(tmp_path, monkeypatch, database, bad):
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **input_documents(mapping=bad)})
     monkeypatch.setattr("sys.argv", ["loader", "--output", str(tmp_path / "tracking.json"),
                                    "--steam-output", str(tmp_path / "steam.json"), "--mapping-output", str(tmp_path / "mapping.json")])
     with pytest.raises(ValueError):
@@ -74,18 +80,29 @@ def test_existing_corrupt_mapping_stops_bundle_without_creating_outputs(tmp_path
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("path,status", [(loader.STEAM_PATH, 404), (loader.MAPPING_PATH, 403),
-                                          (loader.MAPPING_PATH, 429), (loader.MAPPING_PATH, 500)])
-def test_required_catalog_and_non404_mapping_fail_closed(monkeypatch, path, status):
-    sha = set_frontend_head(monkeypatch)
-    def fetch(request, **kwargs):
-        relative = request.full_url.split(f"/{sha}/", 1)[1]
-        if relative == path:
-            raise HTTPError(request.full_url, status, "failure", {}, None)
-        return io.BytesIO(json.dumps(tracking_state() if relative == loader.TRACKING_PATH else steam_catalog()).encode())
-    monkeypatch.setattr(loader, "urlopen", fetch)
-    with pytest.raises(HTTPError):
+@pytest.mark.parametrize("name", ["tracking", "catalog", "mapping", "discovery"])
+def test_a_missing_or_unreadable_input_document_fails_closed(database, name):
+    """Nothing is bootstrapped from an absent document: the database has held all four since the move."""
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **input_documents(**{name: MISSING})})
+    with pytest.raises(StorageError) as missing:
         loader.load_published_inputs()
+    assert missing.value.code == "INVALID_TWITCH_DATABASE_INPUT"
+    path = {"tracking": database_inputs.TRACKING, "catalog": database_inputs.CATALOG,
+            "mapping": database_inputs.MAPPING, "discovery": database_inputs.DISCOVERY}[name]
+    fixtures.commit(database, {path: b"{broken"})
+    with pytest.raises(StorageError) as broken:
+        loader.load_published_inputs()
+    assert broken.value.code == "INVALID_TWITCH_DATABASE_INPUT"
+
+
+def test_an_unavailable_database_is_never_an_empty_bundle(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise StorageError("AUTHORIZATION_FAILED", "fixture")
+
+    monkeypatch.setattr(primary, "read_files", unavailable)
+    with pytest.raises(StorageError) as failure:
+        loader.load_published_inputs()
+    assert failure.value.code == "AUTHORIZATION_FAILED"
 
 
 def test_mapping_race_unions_new_ids_without_rewinding_corrected_steam_date():

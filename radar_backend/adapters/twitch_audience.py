@@ -1,4 +1,4 @@
-"""Compose follower audience rules, HTTP and runner-local cache ports."""
+"""Compose follower audience rules, HTTP and the database cache ports."""
 
 from __future__ import annotations
 
@@ -6,10 +6,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import math
-import os
 from pathlib import Path
 from statistics import median
-import tempfile
 import time
 from types import SimpleNamespace
 from typing import Callable
@@ -78,16 +76,9 @@ class FollowerResolver(_application.FollowerResolver):
             monotonic=monotonic,
             sleep=sleep,
             path_type=lambda value: Path(value),
-            load_cache=lambda path: _cache.load(path, json_module=json),
-            save_cache=lambda path, rows: _cache.save(
-                path,
-                rows,
-                path_type=lambda value: Path(value),
-                temporary_file=tempfile.NamedTemporaryFile,
-                replace=os.replace,
-                json_module=json,
-                warning=lambda *args: LOGGER.warning(*args),
-            ),
+            # The cache is one database document; the path is not read.
+            load_cache=lambda path: _cache.load(json_module=json),
+            save_cache=lambda path, rows: _cache.save(rows, json_module=json),
             fresh_record=lambda row, now: _fresh_record(row, now),
             timestamp=lambda value: timestamp(value),
             request=lambda current_client, user_id, remaining: _transport.request_followers(

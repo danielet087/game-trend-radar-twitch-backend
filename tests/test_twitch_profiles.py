@@ -1,11 +1,9 @@
 """IGDB profiles of Twitch-only games: targets, rows, merge, fetch and publication."""
 from copy import deepcopy
 from datetime import datetime, timezone
-import json
 
 import pytest
 
-from radar_core.publication import SubprocessGitRepository
 from radar_backend.adapters.twitch_profiles import IGDB_URL, fetch_twitch_profiles
 from radar_backend.application.collect_twitch import collect_observations
 from radar_backend.domain.collection import CollectionInputs, TwitchCredentials
@@ -15,7 +13,8 @@ from radar_backend.domain.twitch_profiles import (
 )
 from radar_backend.publication.twitch import publish_snapshot
 from tests.test_backend_layers import MemoryInputs, request
-from tests.test_twitch_publication import durable_payload, read_remote, repository  # noqa: F401
+from tests import database as fixtures
+from tests.test_twitch_publication import durable_payload
 
 NOW = datetime(2026, 11, 29, 8, 0, tzinfo=timezone.utc)
 CHECKED = "2026-11-29T08:00:00Z"
@@ -234,19 +233,19 @@ def test_collection_adds_profiles_only_from_its_profiler():
                                                     collector=lambda **kwargs: dict(measurement))
 
 
-def test_publication_writes_profiles_in_the_same_commit_and_not_in_the_live_file(repository):  # noqa: F811
-    remote, _, checkout = repository
+def test_publication_writes_profiles_in_the_same_commit_and_not_in_the_live_file(production, tmp_path):
     source = durable_payload()
     source["tracking_state"]["games"]["1"]["igdb_id"] = "292809"
     profile = build_profile(deepcopy(AZUR), "1", source["generated_at"])
     source[PROFILES_KEY] = {"schema_version": 1, "updated_at": source["generated_at"], "games": {"1": profile}}
-    publish_snapshot(source, SubprocessGitRepository(checkout, disposable_checkout=True))
-    published = read_remote(remote, "data/twitch_profiles.json")
+    publish_snapshot(source, fixtures.workspace(tmp_path))
+    assert {"data/twitch_profiles.json", "data/twitch_live.json"} <= fixtures.last_change(production)
+    published = fixtures.stored_json(production, "data/twitch_profiles.json")
     assert published == {"schema_version": 1, "updated_at": source["generated_at"], "games": {"1": profile}}
-    assert PROFILES_KEY not in read_remote(remote, "data/twitch_live.json")
+    assert PROFILES_KEY not in fixtures.stored_json(production, "data/twitch_live.json")
     # The census still matches its receipt, so the receipt carries the revisions.
-    assert read_remote(remote, "data/twitch_collection_status.json")["input_kind"] == "collection_inputs"
+    assert fixtures.stored_json(production, "data/twitch_collection_status.json")["input_kind"] == "collection_inputs"
     # Publishing the same collection again leaves the file as it was.
-    before = json.dumps(published, sort_keys=True)
-    publish_snapshot(source, SubprocessGitRepository(checkout, disposable_checkout=True))
-    assert json.dumps(read_remote(remote, "data/twitch_profiles.json"), sort_keys=True) == before
+    before = fixtures.stored(production)["data/twitch_profiles.json"]
+    publish_snapshot(source, fixtures.workspace(tmp_path))
+    assert fixtures.stored(production)["data/twitch_profiles.json"] == before

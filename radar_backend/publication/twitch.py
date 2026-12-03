@@ -1,4 +1,4 @@
-"""Merge a frozen census into the latest frontend using the shared Git engine."""
+"""Merge a frozen census into the newest frontend snapshot with the shared publication engine."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -6,10 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from radar_core.publication import (
-    PublicationReceipt, SubprocessGitRepository, publish_with_retry, snapshot_revision,
-)
-from radar_core.storage import primary
+from radar_core.publication import PublicationReceipt, publish_with_retry, snapshot_revision
 from radar_backend.state import twitch_views_store as views_store
 from radar_backend.state.json_snapshot import write_json
 from radar_backend.state.twitch_series import SERIES_PATH, project_series
@@ -112,18 +109,17 @@ def merge_frozen_snapshot(
 ) -> None:
     """Merge, then keep the database copy of the Twitch views in step.
 
-    The stage comes from the views flag in the frontend snapshot unless a test
-    passes it. In primary mode the views come from and return to the database
-    source (compare-and-swap on the generation that was read) and leave the
-    checkout, so the frontend commit carries only the other files.
+    ``frontend`` is a folder holding the frontend source's newest snapshot. The
+    stage comes from the views flag in that snapshot unless a test passes it.
+    In primary mode the views come from and return to the views source
+    (compare-and-swap on the generation that was read) and leave the folder, so
+    the frontend commit carries only the other files.
     """
     if views_mode is None:
         views_mode = views_store.views_mode(frontend)
     if views_mode not in views_store.MODES:
         raise ValueError("Unknown Twitch views mode")
     if views_mode == "primary":
-        if not primary.enabled():
-            raise ValueError("Primary Twitch views require the database primary mode")
         head = views_store.materialize(frontend)
     _merge(payload, frontend, source_revision=source_revision, payload_revision=payload_revision)
     if views_mode == "primary":
@@ -131,8 +127,8 @@ def merge_frozen_snapshot(
                                   base_generation=head["generation"])
         removed = views_store.remove_local(frontend)
         print("TWITCH_VIEWS primary " + " ".join(f"{key}={value}" for key, value in result.items())
-              + f" read_generation={head['generation']} kept_out_of_git={removed}")
-    elif primary.enabled():
+              + f" read_generation={head['generation']} kept_out_of_frontend={removed}")
+    else:
         try:
             result = views_store.sync(frontend, payload_revision=payload_revision)
         except Exception as error:  # The frontend copy stays authoritative.
@@ -182,10 +178,14 @@ def _merge(
 
 
 def publish_snapshot(
-    payload: dict[str, Any], repository: SubprocessGitRepository, *, max_attempts: int = 5,
+    payload: dict[str, Any], repository, *, max_attempts: int = 5,
     views_mode: str | None = None,
 ) -> PublicationReceipt:
-    """Freeze the source so retries perform only fresh-state merge and Git IO."""
+    """Freeze the source so retries only merge into the newest snapshot and commit it.
+
+    ``repository`` is a radar-core publication target; the jobs pass a
+    ``DatabaseWorkspace`` on the frontend source.
+    """
     frozen = deepcopy(payload)
     validate_snapshot(frozen)
     source_revision = input_revision(frozen)

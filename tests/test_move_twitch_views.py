@@ -1,153 +1,160 @@
-"""The one-time move: both copies must match before the views leave Git."""
+"""The one-time move: both copies must match before the views leave the frontend source."""
+from datetime import datetime, timezone
 import json
-import subprocess
 
 import pytest
 
-from radar_core.publication import SubprocessGitRepository, publish_with_retry
-from radar_core.storage import primary_store
+from radar_core.publication import publish_with_retry
 from radar_backend.publication.twitch import publish_snapshot
 from radar_backend.state import twitch_views_store as views
 from scripts import move_twitch_views as move
-from tests.test_standalone import git
-from tests.test_twitch_publication import durable_payload, repository  # noqa: F401
-from tests.test_twitch_views_store import SEED, VIEWS, database, stored  # noqa: F401
+from tests import database as fixtures
+from tests.test_twitch_publication import compare_publishers, durable_payload, later_payload
 
-FRONTEND = views.REPOSITORY + "@" + views.FRONTEND_BRANCH
-
-
-def tracked(remote):
-    return git("--git-dir", remote, "ls-tree", "-r", "--name-only", "main").splitlines()
-
-
-def blob(remote, path):
-    return subprocess.run(["git", "--git-dir", str(remote), "show", f"main:{path}"],
-                          check=True, capture_output=True).stdout
+VIEWS = fixtures.VIEWS
+INDEX = "data/twitch_series/index.json"
+SEED = {
+    "data/twitch_history/2026-09-28.json": b'{"schema_version": 1, "date": "2026-09-28", "hours": []}',
+    INDEX: b'{"schema_version": 1}',
+}
+PATHS = (*views.PREFIXES, views.FLAG)
+MOVED_AT = datetime(2026, 11, 18, 3, 0, tzinfo=timezone.utc)
 
 
-def run_move(checkout, reports):
+@pytest.fixture
+def database(database):
+    """The stage before the move, with a small views source to mirror into."""
+    fixtures.seed(database, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
+    fixtures.seed(database, VIEWS, SEED)
+    return database
+
+
+def frontend_views(database):
+    return {path: raw for path, raw in fixtures.stored(database).items() if views.is_view(path)}
+
+
+def run_move(repository, reports, revision="1" * 64):
     return publish_with_retry(
-        SubprocessGitRepository(checkout, disposable_checkout=True),
-        lambda root: move.cutover(root, payload_revision="1" * 64, reports=reports),
-        paths=(*views.PREFIXES, views.FLAG), message="data: move the Twitch views",
-        input_revision="move", payload_revision="1" * 64)
+        repository, lambda root: move.cutover(root, payload_revision=revision, reports=reports, now=MOVED_AT),
+        paths=PATHS, message="data: move the Twitch views", input_revision="move", payload_revision=revision)
 
 
-def test_the_move_copies_missed_changes_then_takes_the_views_out_of_git(database, repository, monkeypatch, capsys):
-    remote, _, checkout = repository
-    monkeypatch.setattr("radar_core.storage.primary.git_primary", lambda *a, **k: None)
-    publish_snapshot(durable_payload(), SubprocessGitRepository(checkout, disposable_checkout=True))
-    in_git = {path: blob(remote, path) for path in tracked(remote) if views.is_view(path)}
-    assert in_git and "TWITCH_VIEWS mirror status=written" in capsys.readouterr().out
+def run_restore(repository, reports, revision="2" * 64):
+    return publish_with_retry(
+        repository, lambda root: move.restore(root, reports=reports),
+        paths=PATHS, message="data: return the Twitch views", input_revision="restore", payload_revision=revision)
+
+
+def test_the_move_copies_missed_changes_then_takes_the_views_out_of_the_frontend_source(database, tmp_path, capsys):
+    publish_snapshot(durable_payload(), fixtures.workspace(tmp_path))
+    moving = frontend_views(database)
+    assert moving and "TWITCH_VIEWS mirror status=written" in capsys.readouterr().out
     # A mirror write that was missed: the frontend copy is still authoritative.
-    index = "data/twitch_series/index.json"
-    head = primary_store.read_files(database, VIEWS, paths=())[0]
-    primary_store.publish_patch(database, VIEWS, base_generation=head["generation"],
-                                changed={index: b'{"schema_version": 1, "stale": true}'},
-                                operation_id="missed", projection_required=False)
+    fixtures.commit(database, {INDEX: b'{"schema_version": 1, "stale": true}'}, source=VIEWS)
 
     reports = []
-    assert run_move(checkout, reports).changed is True
+    receipt = run_move(fixtures.workspace(tmp_path), reports)
+    assert receipt.changed is True and receipt.published_revision == fixtures.head(database)["manifest_digest"]
     report = reports[-1]
     assert report["status"] == "moved" and report["differences_before"]["different"] == 1
-    assert report["copied"]["status"] == "written" and report["removed_from_frontend"] == len(in_git)
-    after = tracked(remote)
-    assert views.FLAG in after and not any(views.is_view(path) for path in after)
-    flag = json.loads(git("--git-dir", remote, "show", f"main:{views.FLAG}"))
-    assert flag["home"] == "database" and flag["source"] == views.SOURCE and flag["files"] == len(in_git)
-    assert {path: stored(database)[path] for path in in_git} == in_git
+    assert report["copied"]["status"] == "written" and report["removed_from_frontend"] == len(moving)
+    assert frontend_views(database) == {}
+    assert fixtures.last_change(database) == {*moving, views.FLAG}
+    flag = fixtures.stored_json(database, views.FLAG)
+    assert flag["home"] == "database" and flag["source"] == views.SOURCE and flag["files"] == len(moving)
+    assert flag["moved_at"] == "2026-11-18T03:00:00Z"
+    assert fixtures.stored(database, VIEWS) == moving and views.mode_in_database() == "primary"
 
-    # The next collection follows the flag: the views stay in the database only.
-    publish_snapshot(durable_payload(), SubprocessGitRepository(checkout, disposable_checkout=True))
-    assert "TWITCH_VIEWS primary status=unchanged" in capsys.readouterr().out
-    assert not any(views.is_view(path) for path in tracked(remote))
+    # The next collection follows the flag: the views stay in the views source only.
+    publish_snapshot(later_payload(), fixtures.workspace(tmp_path))
+    assert "TWITCH_VIEWS primary status=written" in capsys.readouterr().out
+    assert frontend_views(database) == {}
+    held = fixtures.stored(database, VIEWS)
 
     # A stale writer that puts views back cannot remove the flag; moving again drops them.
-    seed = checkout.parent / "stale"
-    git("clone", remote, seed)
-    (seed / "data/twitch_series").mkdir(parents=True)
-    (seed / index).write_text('{"schema_version": 1, "tiny": true}\n')
-    git("-c", "user.name=Stale", "-c", "user.email=stale@example.test", "-C", seed, "add", ".")
-    git("-c", "user.name=Stale", "-c", "user.email=stale@example.test", "-C", seed, "commit", "-m", "stale")
-    git("-C", seed, "push", "origin", "main")
+    fixtures.commit(database, {INDEX: b'{"schema_version": 1, "tiny": true}\n'})
     again = []
-    run_move(checkout, again)
+    run_move(fixtures.workspace(tmp_path), again, revision="6" * 64)
     assert again[-1] == {"status": "already_moved", "removed_stale_views": 1}
-    assert not any(views.is_view(path) for path in tracked(remote))
-    assert stored(database)[index] == in_git[index]
+    assert frontend_views(database) == {} and views.FLAG in fixtures.head(database)["manifest"]
+    assert fixtures.stored(database, VIEWS) == held
 
-    # Restore undoes the move: the database copy returns to Git and the flag goes.
+    # Restore undoes the move: the views source returns to the frontend source and the flag goes.
     back = []
-    publish_with_retry(SubprocessGitRepository(checkout, disposable_checkout=True),
-                       lambda root: move.restore(root, reports=back),
-                       paths=(*views.PREFIXES, views.FLAG), message="data: return the Twitch views",
-                       input_revision="restore", payload_revision="2" * 64)
-    assert back[-1]["status"] == "restored" and back[-1]["files"] == len(stored(database))
-    restored = tracked(remote)
-    assert views.FLAG not in restored
-    assert {path: blob(remote, path) for path in restored if views.is_view(path)} == stored(database)
-    publish_snapshot(durable_payload(), SubprocessGitRepository(checkout, disposable_checkout=True))
+    run_restore(fixtures.workspace(tmp_path), back)
+    assert back[-1]["status"] == "restored" and back[-1]["files"] == len(held)
+    assert views.FLAG not in fixtures.head(database)["manifest"] and views.mode_in_database() == "mirror"
+    assert frontend_views(database) == held
+    publish_snapshot(later_payload(), fixtures.workspace(tmp_path))
     assert "TWITCH_VIEWS mirror status=unchanged" in capsys.readouterr().out
     twice = []
-    move.restore(checkout, reports=twice)
-    assert twice[-1]["status"] == "not_moved"
+    run_restore(fixtures.workspace(tmp_path), twice, revision="7" * 64)
+    assert twice[-1] == {"status": "not_moved", "frontend_files": len(held)}
 
 
 def test_the_move_refuses_a_frontend_without_views(database, tmp_path):
     with pytest.raises(ValueError):
         move.cutover(tmp_path, payload_revision="1" * 64, reports=[])
+    before = fixtures.head(database)["generation"]
+    with pytest.raises(ValueError, match="no Twitch series index"):
+        run_move(fixtures.workspace(tmp_path), [])
+    assert fixtures.head(database)["generation"] == before
 
 
 def test_the_dry_run_compares_both_database_copies(database):
-    frontend_files = {**SEED, "data/twitch_history_close/2026-09-27.json": b'{"only": "frontend"}',
-                      "data/catalog.json": b"{}"}
-    frontend_files["data/twitch_series/index.json"] = b'{"schema_version": 1, "newer": true}'
-    primary_store.bootstrap_primary(database, FRONTEND, frontend_files, "frontend")
+    fixtures.commit(database, {**SEED, "data/twitch_history_close/2026-09-27.json": b'{"only": "frontend"}',
+                               INDEX: b'{"schema_version": 1, "newer": true}'})
+    before = {source: fixtures.head(database, source)["generation"] for source in (fixtures.FRONTEND, VIEWS)}
     report = move.compare_in_database()
     assert report["mode"] == "mirror" and report["frontend_files"] == 3 and report["views_files"] == 2
     assert (report["only_frontend"], report["only_database"], report["different"]) == (1, 0, 1)
-    assert report["examples"]["different"] == ["data/twitch_series/index.json"]
+    assert report["examples"]["different"] == [INDEX]
+    assert before == {source: fixtures.head(database, source)["generation"] for source in (fixtures.FRONTEND, VIEWS)}
 
 
-def test_the_move_through_the_real_database_bridge(database, repository, monkeypatch, capsys):
-    """Production path: the frontend source itself is database-primary."""
-    from radar_core.storage.primary import GitPrimary
+def test_the_command_moves_and_restores_without_a_clone_or_a_token(database, tmp_path, monkeypatch, capsys):
+    publish_snapshot(durable_payload(), fixtures.workspace(tmp_path))
+    moving = frontend_views(database)
+    for name in ("FRONTEND_REPO_TOKEN", "GITHUB_STEP_SUMMARY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GITHUB_SHA", "c" * 40)
+    monkeypatch.setenv("GITHUB_RUN_ID", "1")
+    capsys.readouterr()
 
-    remote, seed, checkout = repository
-    primary_store.bootstrap_primary(database, FRONTEND, {"data/catalog.json": b'{"version": 1}\n'}, "frontend")
+    assert move.main([]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["status"] == "compared" and dry["mode"] == "mirror" and dry["frontend_files"] == len(moving)
+    assert frontend_views(database) == moving
 
-    def bridged():
-        return SubprocessGitRepository(checkout, disposable_checkout=True,
-                                       primary=GitPrimary(FRONTEND, db=database))
+    assert move.main(["--apply"]) == 0
+    moved = json.loads(capsys.readouterr().out)
+    assert moved["status"] == "moved" and moved["copied"] == {"status": "identical"}
+    assert moved["changed"] is True and moved["attempts"] == 1
+    assert moved["published_revision"] == fixtures.head(database)["manifest_digest"]
+    assert frontend_views(database) == {} and views.mode_in_database() == "primary"
 
-    def frontend_views():
-        return {path for path in primary_store.read_files(database, FRONTEND)[1] if views.is_view(path)}
+    monkeypatch.setenv("GITHUB_RUN_ID", "2")
+    assert move.main(["--restore"]) == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert restored["status"] == "restored" and restored["changed"] is True
+    assert frontend_views(database) == moving and views.mode_in_database() == "mirror"
 
-    publish_snapshot(durable_payload(), bridged())
-    assert frontend_views() and "TWITCH_VIEWS mirror status=written" in capsys.readouterr().out
-    held = set(stored(database))
-    assert frontend_views() == held
 
-    reports = []
-    publish_with_retry(bridged(), lambda root: move.cutover(root, payload_revision="3" * 64, reports=reports),
-                       paths=(*views.PREFIXES, views.FLAG), message="data: move the Twitch views",
-                       input_revision="move", payload_revision="3" * 64)
-    assert reports[-1]["status"] == "moved" and reports[-1]["copied"] == {"status": "identical"}
-    assert frontend_views() == set() and views.mode_in_database() == "primary"
-    assert not any(views.is_view(path) for path in tracked(remote)) and views.FLAG in tracked(remote)
+def test_the_move_writes_what_it_wrote_through_the_git_bridge(tmp_path, monkeypatch):
+    """Publication, move, the next hour and the restore leave the same commits either way."""
+    def seed(client):
+        fixtures.seed(client, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
+        fixtures.seed(client, VIEWS, SEED)
 
-    # A primary run rebuilds a view the database lost and writes only there.
-    closing = "data/twitch_history_close/2026-09-29.json"
-    lost = stored(database)[closing]
-    views.delete([closing], base_generation=views.read(())[0]["generation"], payload_revision="5" * 64)
-    publish_snapshot(durable_payload(), bridged())
-    assert "TWITCH_VIEWS primary status=written" in capsys.readouterr().out
-    assert stored(database)[closing] == lost and set(stored(database)) == held
-    assert frontend_views() == set() and not any(views.is_view(path) for path in tracked(remote))
-
-    back = []
-    publish_with_retry(bridged(), lambda root: move.restore(root, reports=back),
-                       paths=(*views.PREFIXES, views.FLAG), message="data: return the Twitch views",
-                       input_revision="restore", payload_revision="4" * 64)
-    assert back[-1]["status"] == "restored" and frontend_views() == held
-    assert views.mode_in_database() == "mirror" and views.FLAG not in tracked(remote)
+    reports = {"moved": [], "restored": []}
+    old, new, generation = compare_publishers(tmp_path, monkeypatch, seed, [
+        lambda repository: publish_snapshot(durable_payload(), repository()),
+        lambda repository: run_move(repository(), reports["moved"]),
+        lambda repository: publish_snapshot(later_payload(), repository()),
+        lambda repository: run_restore(repository(), reports["restored"]),
+    ])
+    assert old == new and all(receipt["changed"] for receipt in new)
+    assert generation == 5
+    # Each publisher ran every step once and reported the same.
+    assert reports["moved"][0] == reports["moved"][1] and reports["moved"][0]["status"] == "moved"
+    assert reports["restored"][0] == reports["restored"][1] and reports["restored"][0]["status"] == "restored"

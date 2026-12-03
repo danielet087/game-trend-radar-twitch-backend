@@ -1,19 +1,13 @@
-"""Release experiments and immutable frontend loading through offline ports."""
+"""Release experiments and the collection input facades, offline."""
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import io
 import json
 from pathlib import Path
-from types import SimpleNamespace
-from urllib.error import HTTPError
 
 import pytest
 
-from radar_backend.adapters import frontend_input_http as http
-from radar_backend.adapters import frontend_inputs as inputs
 from radar_backend.adapters import twitch_newness as newness
-from radar_backend.application import frontend_inputs as input_application
 from radar_backend.domain import twitch_newness as rules
 from radar_backend.state import twitch_newness as release_storage
 
@@ -146,171 +140,6 @@ def test_attachment_retains_captured_igdb_decision_and_compares_at_badge_time():
     assert report["confirms_twitch_new_badge"] is False
 
 
-def ports(events, documents):
-    def read(commit, path):
-        events.append(("read", commit, path))
-        result = documents[path]
-        if isinstance(result, BaseException):
-            raise result
-        return result
-
-    def validate(name):
-        def check(value):
-            events.append(("validate", name))
-            if not isinstance(value, dict):
-                raise ValueError(name)
-            return value
-
-        return check
-
-    def clock():
-        events.append(("clock",))
-        return NOW
-
-    def normalize(catalog, now):
-        events.append(("normalize", now))
-        if not isinstance(catalog, dict):
-            raise ValueError("catalog")
-
-    return {
-        "frontend_head": lambda: events.append(("head",)) or "b" * 40,
-        "read_published_json": read,
-        "normalize_steam_catalog": normalize,
-        "clock": clock,
-        "validate_persisted_tracking": validate("tracking"),
-        "validate_persisted_mapping": validate("mapping"),
-        "validate_persisted_discovery": validate("discovery"),
-        "http_error": HTTPError,
-        "tracking_path": "tracking",
-        "steam_path": "catalog",
-        "mapping_path": "mapping",
-        "discovery_path": "discovery",
-    }
-
-
-def document_ports():
-    return {
-        "tracking": {"games": {}},
-        "catalog": {"games": []},
-        "mapping": {"games": {}},
-        "discovery": {"games": {}},
-    }
-
-
-def test_bundle_resolves_once_and_preserves_validation_order_and_source_inputs():
-    events = []
-    documents = document_ports()
-    before = deepcopy(documents)
-    result = input_application.load_published_inputs(**ports(events, documents))
-    assert events == [
-        ("head",),
-        ("read", "b" * 40, "tracking"),
-        ("validate", "tracking"),
-        ("read", "b" * 40, "catalog"),
-        ("clock",),
-        ("normalize", NOW),
-        ("read", "b" * 40, "mapping"),
-        ("validate", "mapping"),
-        ("read", "b" * 40, "discovery"),
-        ("validate", "discovery"),
-    ]
-    assert documents == before
-    assert result["steam_catalog"] == {**documents["catalog"], "_source_commit": "b" * 40}
-    assert result["tracking_state"] is documents["tracking"]
-
-
-@pytest.mark.parametrize("missing", [("mapping",), ("discovery",), ("mapping", "discovery")])
-def test_only_optional_404_documents_bootstrap(missing):
-    documents = document_ports()
-    for path in missing:
-        documents[path] = HTTPError("url", 404, "not found", {}, None)
-    result = input_application.load_published_inputs(**ports([], documents))
-    for path in missing:
-        assert result[f"steam_{path}_state"] == {
-            "schema_version": 1,
-            "updated_at": None,
-            "games": {},
-        }
-
-
-@pytest.mark.parametrize("path", ["tracking", "catalog", "mapping", "discovery"])
-@pytest.mark.parametrize("status", [403, 429, 500])
-def test_http_failures_stop_at_the_original_document(path, status):
-    documents = document_ports()
-    error = HTTPError("url", status, "failure", {}, None)
-    documents[path] = error
-    events = []
-    with pytest.raises(HTTPError) as caught:
-        input_application.load_published_inputs(**ports(events, documents))
-    assert caught.value is error
-    assert events[-1] == ("read", "b" * 40, path)
-
-
-@pytest.mark.parametrize("path", ["tracking", "catalog"])
-def test_required_404_does_not_bootstrap(path):
-    documents = document_ports()
-    documents[path] = HTTPError("url", 404, "not found", {}, None)
-    with pytest.raises(HTTPError):
-        input_application.load_published_inputs(**ports([], documents))
-
-
-@pytest.mark.parametrize("path", ["tracking", "catalog", "mapping", "discovery"])
-def test_corrupt_existing_document_stops_before_later_reads(path):
-    documents = document_ports()
-    documents[path] = None
-    events = []
-    with pytest.raises(ValueError):
-        input_application.load_published_inputs(**ports(events, documents))
-    reads = [event[2] for event in events if event[0] == "read"]
-    assert reads[-1] == path
-    assert len(reads) == ["tracking", "catalog", "mapping", "discovery"].index(path) + 1
-
-
-@pytest.mark.parametrize(
-    "stdout",
-    [
-        "",
-        "a" * 40,
-        "A" * 40 + "\trefs/heads/main",
-        "a" * 39 + "\trefs/heads/main",
-        "a" * 40 + "\trefs/heads/other",
-        "a" * 40 + "\trefs/heads/main\nother",
-    ],
-)
-def test_head_resolution_rejects_inexact_git_output(stdout):
-    with pytest.raises(ValueError, match="Cannot resolve current frontend HEAD"):
-        http.frontend_head(run=lambda *a, **k: SimpleNamespace(stdout=stdout))
-
-
-def test_http_adapter_uses_public_immutable_url_and_preserves_deadlines():
-    calls = []
-
-    def run(command, **kwargs):
-        calls.append((command, kwargs))
-        return SimpleNamespace(stdout="a" * 40 + "\trefs/heads/main\n")
-
-    commit = http.frontend_head(frontend="owner/frontend", run=run)
-    assert calls == [
-        (
-            ["git", "ls-remote", "https://github.com/owner/frontend.git", "refs/heads/main"],
-            {"check": True, "capture_output": True, "text": True, "timeout": 30},
-        )
-    ]
-
-    def fetch(request, **kwargs):
-        assert (
-            request.full_url
-            == f"https://raw.githubusercontent.com/owner/frontend/{commit}/data/tracking.json"
-        )
-        assert request.headers == {"User-agent": "game-trend-radar-tracking-loader"}
-        assert kwargs == {"timeout": 20}
-        return io.BytesIO(b'{"games": {}}')
-
-    assert http.read_published_json(
-        commit, "data/tracking.json", frontend="owner/frontend", open_url=fetch
-    ) == {"games": {}}
-
-
 @pytest.mark.parametrize(
     "module_name", ["collectors.twitch_newness", "radar_backend.adapters.twitch_newness"]
 )
@@ -326,20 +155,14 @@ def test_newness_facades_resolve_current_callbacks(monkeypatch, module_name):
 @pytest.mark.parametrize(
     "module_name", ["scripts.load_twitch_tracking", "radar_backend.adapters.frontend_inputs"]
 )
-def test_input_facades_resolve_current_document_helpers(monkeypatch, module_name):
+def test_input_facades_read_the_one_database_loader(monkeypatch, module_name):
     import importlib
+    from radar_backend.adapters import database_inputs
 
     facade = importlib.import_module(module_name)
-    calls = []
-    monkeypatch.setattr(facade, "frontend_head", lambda: "c" * 40)
-    monkeypatch.setattr(
-        facade,
-        "read_published_json",
-        lambda commit, path: calls.append((commit, path)) or {"marker": "loaded"},
-    )
-    monkeypatch.setattr(
-        facade, "validate_persisted_tracking", lambda payload: {"validated": payload}
-    )
-    monkeypatch.setattr(facade, "TRACKING_PATH", "custom/tracking.json")
-    assert facade.load_published_tracking() == {"validated": {"marker": "loaded"}}
-    assert calls == [("c" * 40, "custom/tracking.json")]
+    monkeypatch.setattr(database_inputs, "load_inputs", lambda: {"bundle": "one snapshot"})
+    monkeypatch.setattr(database_inputs, "load_tracking", lambda: {"registry": "alone"})
+    assert facade.load_published_inputs() == {"bundle": "one snapshot"}
+    assert facade.load_published_tracking() == {"registry": "alone"}
+    # Nothing in either facade can read a Git revision or a raw GitHub URL any more.
+    assert not {"frontend_head", "read_published_json", "urlopen", "subprocess"} & set(vars(facade))

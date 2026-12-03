@@ -12,6 +12,8 @@ from radar_backend.jobs.twitch_cli import build_parser
 from tests.test_twitch_audience import NOW, Response, record, save_cache
 from tests.test_twitch_candidates import stream
 
+pytestmark = pytest.mark.usefixtures("followers")
+
 
 class Helix:
     """Thread-safe fake follower endpoint shared by every session."""
@@ -81,10 +83,10 @@ def helix(monkeypatch):
     return fake
 
 
-def resolver(tmp_path, session, name="followers.json", **kwargs):
+def resolver(tmp_path, session, **kwargs):
     kwargs.setdefault("utcnow", lambda: NOW)
     kwargs.setdefault("parallel_start_spacing", 0)
-    return facade.FollowerResolver(Client(session), tmp_path / name, **kwargs)
+    return facade.FollowerResolver(Client(session), tmp_path / "followers.json", **kwargs)
 
 
 def census():
@@ -118,12 +120,13 @@ def run(lookup, rows, channels, regional):
 def test_parallel_lookups_match_sequential_results_once_per_broadcaster(tmp_path, helix):
     rows, channels, regional = census()
     helix.totals = totals()
-    save_cache(tmp_path, {"110": record(5000)})
-    (tmp_path / "parallel.json").write_text((tmp_path / "followers.json").read_text())
+    save_cache({"110": record(5000)})
 
     sequential = Helix(totals())
     expected_rows, expected = run(resolver(tmp_path, Session(sequential)), rows, channels, regional)
-    parallel = resolver(tmp_path, SharedOnly(), "parallel.json", concurrency=4)
+    # The parallel run starts from the same cache, not from what the sequential run saved.
+    save_cache({"110": record(5000)})
+    parallel = resolver(tmp_path, SharedOnly(), concurrency=4)
     actual_rows, actual = run(parallel, rows, channels, regional)
 
     assert actual_rows == expected_rows and actual == expected

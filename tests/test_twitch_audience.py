@@ -6,9 +6,12 @@ import requests
 
 from collectors.twitch_audience import FollowerResolver, attach_filtered_audience, filtered_metrics
 from collectors.twitch_candidates import collect_candidates
+from tests import database as fixtures
 from tests.test_twitch_candidates import FakeClient, game, observed, page, registry, stream
 
 NOW = datetime(2026, 9, 29, 15, tzinfo=timezone.utc)
+# The follower totals of the last 24 hours are one database document.
+pytestmark = pytest.mark.usefixtures("followers")
 
 
 class Response:
@@ -48,8 +51,8 @@ def resolver(tmp_path, responses=(), **kwargs):
     return FollowerResolver(client, tmp_path / "followers.json", utcnow=lambda: NOW, **kwargs), client
 
 
-def save_cache(tmp_path, rows, schema=1):
-    (tmp_path / "followers.json").write_text(json.dumps({"schema_version": schema, "followers": rows}))
+def save_cache(rows, schema=1):
+    fixtures.put_followers(rows, schema)
 
 
 def record(total, age=timedelta()):
@@ -85,9 +88,9 @@ def test_unknown_suppresses_partial_median_and_call_budget_keeps_success_cache(t
     assert result["eligible_streamer_count"] == 1 and result["unknown_follower_count"] == 1
     assert lookup.stop_reason == "call_budget_exhausted"
     assert lookup.save()
-    saved = json.loads((tmp_path / "followers.json").read_text())
-    assert saved["followers"]["1"]["total"] == 2500
-    assert set(saved["followers"]) == {"1"}
+    saved = fixtures.followers()
+    assert saved["1"]["total"] == 2500
+    assert set(saved) == {"1"}
     second, _ = resolver(tmp_path, [3000])
     result = filtered_metrics([stream(1, 1, 100), stream(1, 2, 10)], second)
     assert result["median_viewer_count"] == 55 and second.cache_hits == 1 and second.calls == 1
@@ -114,12 +117,12 @@ def test_success_and_failure_results_deduplicated_across_games(tmp_path):
 @pytest.mark.parametrize("bad", [record(True), record(-1), record("1001"), record(1001, timedelta(hours=24)),
                                 record(1001, timedelta(seconds=-1)), {"total": 1001, "observed_at": "2026-09-29T15:00:00"}])
 def test_invalid_expired_future_and_naive_cache_are_not_accepted(tmp_path, bad):
-    save_cache(tmp_path, {"1": bad, "2": record(1234, timedelta(hours=23, minutes=59))})
+    save_cache({"1": bad, "2": record(1234, timedelta(hours=23, minutes=59))})
     lookup, _ = resolver(tmp_path, [999])
     assert lookup.resolve("1") == 999 and lookup.resolve("2") == 1234
     assert lookup.calls == lookup.cache_hits == 1
     assert lookup.save()
-    assert json.loads((tmp_path / "followers.json").read_text())["followers"]["1"]["total"] == 999
+    assert fixtures.followers()["1"]["total"] == 999
 
 
 @pytest.mark.parametrize("code,stop", [(401, "authorization_unavailable"), (403, "authorization_unavailable"), (429, "rate_limited")])
@@ -130,11 +133,11 @@ def test_permission_and_rate_limit_stop_without_retries_or_secret_logging(tmp_pa
     assert lookup.stop_reason == stop and len(client.requests) == 1
     assert "secret-token-never-log" not in caplog.text
     assert lookup.save()
-    assert json.loads((tmp_path / "followers.json").read_text())["followers"] == {}
+    assert fixtures.followers() == {}
 
 
 def test_repeated_server_failures_stop_but_cached_totals_still_usable(tmp_path):
-    save_cache(tmp_path, {"4": record(2000)})
+    save_cache({"4": record(2000)})
     lookup, client = resolver(tmp_path, [Response({}, 503)] * 3)
     result = filtered_metrics([stream(1, user, 60 - user * 10) for user in range(1, 6)], lookup)
     assert result["unknown_follower_count"] == 4 and result["eligible_streamer_count"] == 1
@@ -146,12 +149,12 @@ def test_malformed_api_total_is_unknown_not_zero(tmp_path, total):
     lookup, _ = resolver(tmp_path, [Response({"total": total})])
     result = filtered_metrics([stream(1, 1, 100)], lookup)
     assert result["unknown_follower_count"] == 1 and result["excluded_low_follower_count"] == 0
-    assert lookup.save() and json.loads((tmp_path / "followers.json").read_text())["followers"] == {}
+    assert lookup.save() and fixtures.followers() == {}
 
 
 def test_elapsed_time_budget_stops_new_requests_and_can_use_cache(tmp_path):
     clock = [0]
-    save_cache(tmp_path, {"2": record(2000)})
+    save_cache({"2": record(2000)})
     lookup, client = resolver(tmp_path, [], max_seconds=1, monotonic=lambda: clock[0])
     clock[0] = 1
     assert lookup.resolve("1") is None
@@ -160,7 +163,7 @@ def test_elapsed_time_budget_stops_new_requests_and_can_use_cache(tmp_path):
 
 
 def test_same_run_memo_rechecks_24_hour_boundary_and_refreshes(tmp_path):
-    save_cache(tmp_path, {"1": record(1500, timedelta(hours=24) - timedelta(seconds=1))})
+    save_cache({"1": record(1500, timedelta(hours=24) - timedelta(seconds=1))})
     clock = [NOW]
     client = FollowerClient([900])
     lookup = FollowerResolver(client, tmp_path / "followers.json", utcnow=lambda: clock[0])
@@ -235,7 +238,7 @@ def test_default_finishes_more_than_1000_channels_and_300_seconds(tmp_path):
     assert metrics["unknown_follower_count"] == 0 and lookup.stop_reason is None
     # Checkpoints persist progress before final save, even during a single large category.
     assert lookup.checkpoints_saved == 24
-    assert len(json.loads((tmp_path / "followers.json").read_text())["followers"]) == 1200
+    assert len(fixtures.followers()) == 1200
 
 
 def test_shared_deadline_passes_only_remaining_time_then_reuses_cache_next_run(tmp_path):
@@ -287,7 +290,7 @@ def test_shared_deadline_passes_only_remaining_time_then_reuses_cache_next_run(t
 
 def test_deadline_stops_before_pacing_sleep_but_cache_is_still_usable(tmp_path):
     clock = [9.8]
-    save_cache(tmp_path, {"2": record(2000)})
+    save_cache({"2": record(2000)})
     sleeps = []
     lookup, client = resolver(tmp_path, [], collection_deadline=10,
                               monotonic=lambda: clock[0], sleep=sleeps.append)

@@ -10,7 +10,7 @@
 
 2026-10-03 起，六項定時工作統一由既有 [Cloudflare 排程控制器](scheduler/cloudflare/README.md) 觸發。Twitch 仍在每小時第 05 分檢查本小時是否已發布完整基礎量測，缺資料且沒有執行中的工作時才觸發既有 Python workflow。每日 Steam 發現、官方 Followers 補漏、成長追蹤、內容對帳與前端分析亦由同一 Worker 按原時間派發；六項 GitHub 原生 `schedule` 已移除。官方 Followers 整點沒有派出時，第 15 分補派那一小時（2026-11-27 起；之前 11-26 15:00 那輪沒派出去）。
 
-所有入口共用 workflow concurrency；工作開始後會解析前端最新 git HEAD，讀取該不可變版本的成功紀錄，再判斷是否需要收集。同一小時已有成功發布時直接略過；舊時段延遲排隊的外部請求略過，不回填歷史直播數。手動 Run workflow 預設也防重複，需要重新取樣時才勾選 `force`。
+所有入口共用 workflow concurrency；工作開始後會讀資料庫裡前端來源最新一次提交的成功紀錄，再判斷是否需要收集（2026-12-03 起不讀前端 Git）。同一小時已有成功發布時直接略過；舊時段延遲排隊的外部請求略過，不回填歷史直播數。手動 Run workflow 預設也防重複，需要重新取樣時才勾選 `force`。
 
 **Twitch 每小時第 05 分由 Cloudflare 檢查**（台灣時間，例如 11:05）；第 15、30 分再各看一次，只有那一小時還沒有任何收集、或收集都失敗時才補派（2026-11-26 起；之前 00:05 那次沒派出去，整小時沒有資料）。已經跑完成功的不會再派第二次，正在跑的就等。統一 Worker 使用單一 Cron `0,5,15,17,30 * * * *`，其他分鐘只處理各自到期的工作，不增加 Twitch 查詢頻率。排程可能延遲，因此資料保存實際收集與量測時間，不將延遲結果標成準點觀測。以 Cloudflare 部署狀態、Actions 的 `cloudflare` 執行名稱及發布 receipt 核對實際結果，不能以手動成功代替定時觸發驗證。
 
@@ -66,7 +66,7 @@ Helix 暫缺 IGDB ID 時，反向查詢可改用 IGDB 官方 Twitch 外部來源
 
 收錄後依「每次上市各記一段」的規則保留（見下一節）。暫時無法查日期時沿用已確認的發售日判斷退出。非遊戲分類仍排除。只有直播分頁完整且實際查無開台時，當輪總觀眾與開台數才記 0；查詢失敗或未量測時保留缺測。
 
-排程收集前先下載前端同一個不可變 Git 版本的追蹤名單、Steam 公開清單及 ID 對照。追蹤名單或 Steam 清單缺少、讀取失敗或格式損毀時停止收集，不用空資料覆蓋既有收錄；ID 對照在首次部署可尚未存在，已存在而損毀則停止。追蹤狀態、對照、latest、逐時歷史及成功紀錄一同發布；遇到並行更新保留來源聯集、較新的狀態及最早的收錄依據。
+排程收集前先從資料庫裡前端來源的同一份快照讀追蹤名單、Steam 公開清單、ID 對照及逆向佇列。任何一份缺少、讀取失敗或格式損毀時停止收集，不用空資料覆蓋既有收錄。追蹤狀態、對照、latest、逐時歷史及成功紀錄一同發布；遇到並行更新保留來源聯集、較新的狀態及最早的收錄依據。
 
 ### 直接觀察紀錄
 
@@ -131,11 +131,11 @@ python -m scripts.import_twitch_release_dates saved-response.json \
 
 使用 Helix `GET channels/followers?broadcaster_id=...` 的公開 `total`，沿用既有 app access token，不查付費訂閱數、不取得追隨者名單、不使用 `user_id` 查詢條件。401／403 授權不符、429 限流時立即停止本輪補充；其他連續 3 次失敗也停止。失敗維持未知，完整的基礎量測仍可發布。
 
-成功查得的追隨總數保存到 runner 的 `.cache/twitch_followers.json`，以實際查詢時間判斷 24 小時有效期。快取只含頻道 ID、`total` 及 `observed_at`，只保存有效成功結果；未知與失敗不持久化、超過 24 小時或未來時間的資料不使用。GitHub Actions 還原前次快取，完成後保存新快取。此快取不是前端公開資料，也不保存原始直播名單或追隨者身分。
+成功查得的追隨總數保存在資料庫（本 repo 來源的 `data/twitch_followers_cache.json`，不進 Git、不上網站），以實際查詢時間判斷 24 小時有效期。快取只含頻道 ID、`total` 及 `observed_at`，只保存有效成功結果；未知與失敗不持久化、超過 24 小時或未來時間的資料不使用。每輪開始時讀取，保存時與資料庫裡較新的結果合併。資料庫讀不到時整輪停止，不改用空快取。此快取不是前端公開資料，也不保存原始直播名單或追隨者身分。
 
 **預設不再限制追隨數每輪 1,000 次／300 秒。** 收集器先完成官方 NEW，再處理日期實驗有新作線索的候選，最後查其他達標候選；在同一輪持續補查，正常情況查完整再發布。仍沿用請求間隔及 24 小時快取，不以無節制併發增加 API 負擔。
 
-整輪收集共用 `--max-collection-seconds 1500`（25 分鐘）的軟期限，從開始收集即計時，包含分類／直播掃描、輔助日期和追隨數查詢；不是追隨查詢另加 25 分鐘。GitHub 工作仍有 30 分鐘硬逾時，差額留給安裝、保存快取及發布。若基礎分類尚未查完整就到期限，保留前端上一版、不發布不完整的總數；若基礎資料完整但追隨查詢遇到期限、限流或錯誤，發布時會明確保存 `partial`／`null`，不宣稱完整中位數。可選的 `--followers-max-calls`／`--followers-max-seconds` 僅供手動診斷，正式排程不設定。
+整輪收集共用 `--max-collection-seconds 1500`（25 分鐘）的軟期限，從開始收集即計時，包含分類／直播掃描、輔助日期和追隨數查詢；不是追隨查詢另加 25 分鐘。GitHub 工作有 40 分鐘硬逾時，差額留給安裝及發布。若基礎分類尚未查完整就到期限，保留前端上一版、不發布不完整的總數；若基礎資料完整但追隨查詢遇到期限、限流或錯誤，發布時會明確保存 `partial`／`null`，不宣稱完整中位數。可選的 `--followers-max-calls`／`--followers-max-seconds` 僅供手動診斷，正式排程不設定。
 
 `coverage.filtered_audience` 紀錄快取命中、API 查詢、失敗、完整／未完整分類與停止原因。`helix_calls_excluding_retries` 包含此次補充查詢；原分類掃描次數另列於 `census_helix_calls_excluding_retries`。未完成的查詢不會在工作結束後於背景繼續；下次執行會使用有效快取收集當時的直播資料，不倒填舊時段中位數。
 
@@ -159,7 +159,7 @@ Helix 的直播語言不等於主播所在地。目前提供 `language_streamers
 
 新版 workflow 輸出 `collection_schedule`：`target_slot` 為要求收集的 UTC 小時，另保存 `trigger_source`、GitHub `run_id` 與 `run_attempt`。歷史小時與 `observed_slot` 採**實際開始收集時間**；`generated_at`／receipt 的 `completed_at` 是完成時間，每個遊戲仍保留自己的分頁量測起訖。跨小時完成不代表下一小時的觀察，延遲也不會偽裝成過去的量測。既有未帶此 metadata 的舊歷史保持原樣，不自動改寫日期或倒填缺口。
 
-成功紀錄的 `collection_complete` 代表基礎分類量測完整且已提交前端儲存庫，不代表每個分類的追隨者查詢都完整，也不代表 GitHub Pages 已完成部署。低優先分類 `filtered_audience` 仍有缺值時，監控不會因此無限重跑；Pages 部署有獨立的 Actions 紀錄。
+成功紀錄的 `collection_complete` 代表基礎分類量測完整且已提交到資料庫的前端來源，不代表每個分類的追隨者查詢都完整，也不代表 GitHub Pages 已完成部署。低優先分類 `filtered_audience` 仍有缺值時，監控不會因此無限重跑；Pages 部署有獨立的 Actions 紀錄。
 
 `candidate_games` 包含當輪達標且未被排除的候選；`tracked_games` 包含已收錄且仍在追蹤期限內的遊戲，不受當輪 7,000 人限制。兩者以 ID 去重，歷史保存其實際量測。`top_games` 僅代表有效官方全新觀測，不用它決定已收錄遊戲的存續；`pending_verification` 保存待查 ID；`excluded_games` 記錄預先排除的分類。排除項目未量測，不能解讀為也達到 7,000 人。
 
@@ -167,11 +167,11 @@ Helix 的直播語言不等於主播所在地。目前提供 `language_streamers
 
 新歷史另外保存當次 `filtered_audience`（規則、樣本台數、完整性與中位數）。舊歷史沒有頻道層級資料，無法回頭套用新門檻；舊中位數不會補成新指標。查詢未補齊的時段保留 `partial` 與 `null`，不以較晚的追隨數重算或倒填。
 
-**歷史持續累積，不刪除任何一小時。** 2026-11-16 起（擁有者同意），完整原始日檔在網站上只保留最新 3 個台灣日期：`archive-twitch-history.yml` 每天先把更早的日檔壓縮上傳到本 repo 的月份 Release（`twitch-history-YYYY-MM`，`twitch-history-manifest.json` 記錄原始 JSON 的 SHA-256，上傳後下載回來驗證），再經資料庫優先發布從網站移除「網站檔案與封存雜湊相同、封存檔再次驗證通過、且收盤檔存在」的日期；任一條件不符就保留並列在報告。長期趨勢由 `twitch_series` 保存，過去日期的開台選題由收盤檔重播。`twitch_series/<遊戲>/<月>.json` 旁另有 `<月>-heat.json`：只留開台選題頁熱度判斷會讀的欄位（收集時間、全球兩項總數、中文區兩項總數、最大台觀眾與量測方式），約月檔的五分之一；每次投影都從月檔重新產生（舊月份也會補齊），頁面讀不到時改讀月檔，詳細頁照舊讀月檔。兩種小檔由原始每日檔衍生、與原始檔同一個 commit 發布，原始檔仍是唯一依據。需要更早的原始檔（例如 `scripts/recover_twitch_tracking.py`）時，從 Release 下載解壓即可。每個小時保留最新一次成功快照，包括當時的候選、官方驗證狀態與兩種日期推算；新進榜及之後不再入列的遊戲，其已保存紀錄均保留。收集失敗的時段保持缺測，不複製上一筆也不補零。前端實驗頁目前查看最近 24 小時，並不代表只保存 24 小時。
+**歷史持續累積，不刪除任何一小時。** 2026-11-16 起（擁有者同意），完整原始日檔在網站上只保留最新 3 個台灣日期：`archive-twitch-history.yml` 每天先把更早的日檔壓縮上傳到本 repo 的月份 Release（`twitch-history-YYYY-MM`，`twitch-history-manifest.json` 記錄原始 JSON 的 SHA-256，上傳後下載回來驗證），再從資料庫移除「網站檔案與封存雜湊相同、封存檔再次驗證通過、且收盤檔存在」的日期；任一條件不符就保留並列在報告。長期趨勢由 `twitch_series` 保存，過去日期的開台選題由收盤檔重播。`twitch_series/<遊戲>/<月>.json` 旁另有 `<月>-heat.json`：只留開台選題頁熱度判斷會讀的欄位（收集時間、全球兩項總數、中文區兩項總數、最大台觀眾與量測方式），約月檔的五分之一；每次投影都從月檔重新產生（舊月份也會補齊），頁面讀不到時改讀月檔，詳細頁照舊讀月檔。兩種小檔由原始每日檔衍生、與原始檔同一個 commit 發布，原始檔仍是唯一依據。需要更早的原始檔（例如 `scripts/recover_twitch_tracking.py`）時，從 Release 下載解壓即可。每個小時保留最新一次成功快照，包括當時的候選、官方驗證狀態與兩種日期推算；新進榜及之後不再入列的遊戲，其已保存紀錄均保留。收集失敗的時段保持缺測，不複製上一筆也不補零。前端實驗頁目前查看最近 24 小時，並不代表只保存 24 小時。
 
-Workflow artifact 的 `retention-days: 2` 僅是尚待發布結果的短期備份；已提交到前端 Git Repository 的每日歷史不受該期限影響。現有舊版取樣不會補寫為 schema v2 的完整量測，中位數與新作判斷從新版成功收集後開始累積。
+Workflow artifact 的 `retention-days: 2` 僅是尚待發布結果的短期備份；已提交到資料庫的每日歷史不受該期限影響。現有舊版取樣不會補寫為 schema v2 的完整量測，中位數與新作判斷從新版成功收集後開始累積。
 
-發布前取得最新前端，只提交上述 Twitch 路徑；遇到其他後端同時發布時，重新合併，最多重試 5 次，不使用 force push。未成功發布的結果不冒充前端已更新。
+發布時讀資料庫裡前端來源的最新快照，只提交上述 Twitch 路徑；遇到其他後端同時寫入時，以最新快照重新合併，最多重試 5 次。2026-12-03 起不 clone、不 push 前端 Git，也不需要前端的寫入 Token；網站由前端每小時的部署從資料庫帶出。未成功發布的結果不冒充已更新。
 
 ## Secrets
 
@@ -181,9 +181,10 @@ Workflow artifact 的 `retention-days: 2` 僅是尚待發布結果的短期備�
 |---|---|
 | `TWITCH_CLIENT_ID` | Twitch 應用程式 Client ID；IGDB 查詢沿用同一應用程式 |
 | `TWITCH_CLIENT_SECRET` | 取得 Twitch app access token |
-| `FRONTEND_REPO_TOKEN` | 寫入 `danielet087/game-trend-radar`；fine-grained token 僅選前端 Repo，Contents: Read and write |
+| `TURSO_DATABASE_URL` | 資料庫位址；讀輸入、寫發布結果與追隨數快取 |
+| `TURSO_AUTH_TOKEN` | 資料庫的讀寫 Token |
 
-Python 收集工作沿用上述三個 Secrets。Cloudflare Worker 額外需要其自身的 `GITHUB_ACTIONS_TOKEN` Secret，限定 Twitch 後端、Steam 主後端、內容後端及前端四個 Repo，Actions: Read and write；不可把此值放入程式或公開變數。修改既有 Token 權限不會更換 Token 值；只有新建或重新產生 Token 才須替換 Cloudflare Secret。Twitch 憑證與前端寫入 Token 留在 GitHub。IGDB 無法使用時仍可收集 Twitch 指標；內建 `GITHUB_TOKEN` 不能取代跨 Repo 的 `FRONTEND_REPO_TOKEN`。
+Python 收集工作使用上述四個 Secrets；2026-12-03 起不再使用 `FRONTEND_REPO_TOKEN`。Cloudflare Worker 額外需要其自身的 `GITHUB_ACTIONS_TOKEN` Secret，限定 Twitch 後端、Steam 主後端、內容後端及前端四個 Repo，Actions: Read and write；不可把此值放入程式或公開變數。修改既有 Token 權限不會更換 Token 值；只有新建或重新產生 Token 才須替換 Cloudflare Secret。Twitch 與資料庫憑證留在 GitHub。IGDB 無法使用時仍可收集 Twitch 指標。
 
 缺少收集或發布憑證時 workflow 明確失敗，不宣稱已更新。收集成功後先保存 2 天的 JSON artifact；若發布失敗，最新資料與成功紀錄不前進，可據實辨識尚未完成。
 
@@ -197,7 +198,7 @@ python -m pytest -q
 python -m scripts.update_twitch --min-viewers 7000 --output output/twitch_live.json
 ```
 
-上例為獨立診斷，不帶已發布名單。要測試完整持續追蹤與 Steam 對照，先載入同一版本的輸入：
+上例為獨立診斷，不帶已發布名單。追隨數快取在資料庫，本機沒有資料庫憑證時加 `--no-filtered-audience`。要測試完整持續追蹤與 Steam 對照，先設定 `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`，再載入同一份快照的輸入：
 
 ```bash
 python -m scripts.load_twitch_tracking
@@ -229,12 +230,12 @@ python -m scripts.reconcile_steam_metadata --frontend-dir /path/to/frontend
 | `--steam-mapping` | 未指定 | 與名單同版本的 ID 對照；首次部署為空表，正式排程必填 |
 | `--release-dates` | `data/twitch_release_dates.json` | 有來源與擷取時間的 Twitch 原始發售日期匯入檔 |
 | `--no-release-hints` | 不啟用 | 加上此旗標即可略過 IGDB 及其 30 天收集篩選 |
-| `--followers-cache` | `.cache/twitch_followers.json` | 追隨總數 24 小時快取，只保存在 runner／Actions cache |
+| `--followers-cache` | `.cache/twitch_followers.json` | 已不使用：追隨總數 24 小時快取保存在資料庫 |
 | `--followers-max-calls` | 不限制 | 可選診斷限制；設 0 只使用有效快取，正式排程不設定 |
 | `--followers-max-seconds` | 不另設限制 | 可選診斷限制；平常只受整輪收集期限約束 |
 | `--no-filtered-audience` | 不啟用 | CLI 預設計算篩選指標；加上此旗標可略過，原指標不變 |
 
-本機收集不需要發布 Token。只有執行 `bash scripts/publish_frontend.sh output/twitch_live.json` 才需要 `FRONTEND_REPO_TOKEN`。
+`bash scripts/publish_frontend.sh output/twitch_live.json` 會直接寫入正式資料庫，需要 `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`；平常只由 workflow 執行。
 
 ## 一次性 IGDB hypes 測試
 

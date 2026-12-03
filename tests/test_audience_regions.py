@@ -11,6 +11,9 @@ from tests.test_twitch_audience import resolver
 from tests.test_twitch_candidates import FakeClient, page, stream
 from tests.test_twitch_tracking_storage import tracked_snapshot
 
+# The follower totals of the last 24 hours are one database document.
+pytestmark = pytest.mark.usefixtures("followers")
+
 
 def test_regional_census_uses_latest_deduplicated_broadcast_language():
     client = FakeClient([

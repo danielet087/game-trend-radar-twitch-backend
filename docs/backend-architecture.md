@@ -109,6 +109,23 @@ Snapshot 在原讀檔及完整驗證順序後保存真實小時 history、latest
 
 修後完整 Python suite 為 1,247 項；既有 scheduler 77 項、workerd 2 項與 shell 語法驗證通過。Core 0.2.0 為固定非 editable 安裝，五份 Python source bytes 與 immutable revision `bf1d4bc64b361ec35cd4041d78c5016396d5d785` 相同。正式 workflows 使用完整 checkout；本批未更改 workflows、scheduler、來源資格、API 預算、Secrets 或公開資料。四 consumer 的驗收與先合併 Core、前端時鐘支援，再依各相依 PR 順序合併的程序記錄於 Steam repository 的 `docs/backend-acceptance.md`。
 
+## 2026-12-03：輸入與發布只用資料庫
+
+前面各批寫到的 Git 路徑到這天為止。網站資料自 2026-11-25 起由資料庫帶出、前端 Git 不再收資料，這次把 Twitch 這邊剩下的 Git 動作拿掉：
+
+| 原本 | 現在 |
+| --- | --- |
+| 每次發布先 clone 前端、用共用 Git adapter 橋接到資料庫（`SubprocessGitRepository` + `GitPrimary`） | 共用核心的 `DatabaseWorkspace`：把前端來源的最新資料庫快照寫進暫存資料夾、執行同一個凍結的合併、以讀到的世代做 compare-and-swap 提交 |
+| `published_revision` 是 Git commit（11-25 後已是資料庫摘要） | 一律是資料庫 manifest 摘要；`output/twitch_publication.json` 在資料庫接受提交後才寫 |
+| 輸入：`adapters/frontend_input_http.py`、`application/frontend_inputs.py` 讀固定 Git commit 的 raw 檔 | 兩支已刪；`adapters/database_inputs.py` 一次讀同一份快照，`adapters/frontend_inputs.py`、`scripts/load_twitch_tracking.py` 只是入口 |
+| `scripts/collection_guard.py` 可讀 Git HEAD 的回條或 latest | 只讀資料庫的回條；缺回條或讀不到就停 |
+| 追隨數快取可存在 runner 檔案（Actions cache） | `state/twitch_followers.py` 只用資料庫文件 |
+| `scripts/git_frontend_auth.sh`、`FRONTEND_REPO_TOKEN`、`RADAR_DATABASE_PRIMARY`、`RADAR_DATABASE_MIGRATION_PAUSE` | 已拿掉；workflow 只需要 Twitch 與 Turso 的 Secrets |
+
+同時發生的寫入由資料庫回 `STALE_GENERATION`，發布器以最新快照重跑同一個凍結批次，最多 5 次；同一批次重送是同一個 operation，不會多一個世代。Twitch 檢視（原始日檔、24 小時檢視、收盤檔、每款序列）照 `data/publication/twitch_views.json` 旗標：搬移後讀寫資料庫專用的 `twitch-views` 來源，搬移前屬於前端來源；兩種情況都不經 Git。
+
+測試一律用 SQLite（`tests/database.py`、`tests/conftest.py`），並把 Turso 環境變數清掉。`tests/test_twitch_publication.py` 與 `tests/test_move_twitch_views.py` 讓舊發布器（真的 Git clone 加橋接）與新發布器在兩個相同的資料庫各跑一遍，比對兩個來源的世代、摘要、每個檔案與每筆 operation 都相同。
+
 ## 離線驗證
 
 ```bash
@@ -117,4 +134,4 @@ python -m pytest -q
 python -m scripts.update_twitch --help
 ```
 
-分層檢查覆蓋注入的用例、輸入損毀停止、正式 guard、HTTP 期限、舊 CLI 的 collector／writer patch、摘要保留及 domain 不依賴 IO。發布測試使用真正的本機 bare Git，驗證原子 JSON commit、被拒絕後重新合併較新輸入、no-op 的實際 push、過期結果不回寫最新時段、清除舊成功回條，以及損毀／重複 key／非有限值來源先於 Git 停止。CI 不呼叫正式 API。
+分層檢查覆蓋注入的用例、輸入損毀停止、正式 guard、HTTP 期限、舊 CLI 的 collector／writer patch、摘要保留及 domain 不依賴 IO。發布測試使用 SQLite 資料庫，驗證一次提交包含全部 JSON、遇到並行寫入後以最新快照重新合併、重送同一批次不產生新世代、過期結果不回寫最新時段、清除舊成功回條，以及損毀／重複 key／非有限值來源先於資料庫停止。CI 不呼叫正式 API，也連不到正式資料庫。

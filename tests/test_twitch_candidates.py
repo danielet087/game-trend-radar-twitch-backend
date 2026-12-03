@@ -13,6 +13,8 @@ from collectors.twitch_candidates import (
 )
 
 NOW = datetime(2026, 9, 28, 17, tzinfo=timezone.utc)
+# The follower totals of the last 24 hours are one database document.
+pytestmark = pytest.mark.usefixtures("followers")
 
 
 def stream(game, user, viewers):

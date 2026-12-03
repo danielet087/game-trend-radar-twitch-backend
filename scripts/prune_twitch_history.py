@@ -1,4 +1,4 @@
-"""Remove archived raw Twitch day files from the site through DB-first publication.
+"""Remove archived raw Twitch day files from the site, in the database.
 
 Only days older than the newest KEEP_DAYS Taipei days leave the site, and each
 one only when all of these hold:
@@ -12,7 +12,9 @@ days, series keep the long history, and the archive keeps every raw byte.
 
 Once the Twitch views flag in the frontend source moves the views to the
 database, the same rules run against the database-only views source and the
-removal is a compare-and-swap on the generation that was checked.
+removal is a compare-and-swap on the generation that was checked. Before the
+move the day files are part of the frontend source, and the removal is a
+publication on its newest database snapshot.
 """
 from __future__ import annotations
 
@@ -27,7 +29,6 @@ import gzip
 import json
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 
 from scripts.archive_twitch_history import (
@@ -153,8 +154,9 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if not args.repository:
         raise SystemExit("A GitHub repository for the releases is required")
-    from radar_core.publication import SubprocessGitRepository, publish_with_retry
-    from radar_backend.jobs.publish_twitch import FRONTEND_URL, ROOT
+    from radar_core.publication import publish_with_retry
+    from radar_core.storage.workspace import DatabaseWorkspace, hydrate_directory
+    from radar_backend.jobs.publish_twitch import FRONTEND
     from radar_backend.state import twitch_views_store as views_store
 
     reports = []
@@ -166,23 +168,18 @@ def main(argv=None) -> int:
                                           work=Path(temporary)))
             return _finish(reports[-1], args.apply)
         frontend = Path(temporary) / "frontend"
-        subprocess.run(["git", "clone", "--depth", "1", "--branch", "main", FRONTEND_URL, str(frontend)], check=True)
         if not args.apply:
+            hydrate_directory(frontend, FRONTEND)
             reports.append(plan(frontend, verifier, args.keep_days))
         else:
-            if not os.environ.get("FRONTEND_REPO_TOKEN", "").strip():
-                raise SystemExit("FRONTEND_REPO_TOKEN is not configured")
-            for key, value in (("user.name", "github-actions[bot]"),
-                               ("user.email", "41898282+github-actions[bot]@users.noreply.github.com")):
-                subprocess.run(["git", "-C", str(frontend), "config", key, value], check=True)
+            frontend.mkdir()
             revision = _revision()
-            repository = SubprocessGitRepository(frontend, disposable_checkout=True, environment=os.environ,
-                push_command_prefix=("bash", str(ROOT / "scripts/git_frontend_auth.sh")))
-            # The callback runs on the database snapshot and again on every retry.
+            repository = DatabaseWorkspace(frontend, FRONTEND, disposable_workspace=True)
+            # The callback runs on the newest database snapshot and again on every retry.
             receipt = publish_with_retry(repository, lambda root: reports.append(prune(root, verifier, args.keep_days)),
                 paths=(HISTORY_PATH,), message="data: remove archived Twitch day files from the site",
                 input_revision=revision, payload_revision=revision)
-            print(f"Published at frontend {receipt.published_revision} (changed={receipt.changed}).")
+            print(f"Published to the database at {receipt.published_revision} (changed={receipt.changed}).")
     return _finish(reports[-1], args.apply)
 
 

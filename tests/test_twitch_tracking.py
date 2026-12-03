@@ -8,6 +8,9 @@ from collectors.twitch_newness import timestamp
 from collectors.twitch_tracking import enroll_observation, normalize_tracking_state
 from tests.test_twitch_candidates import NOW, FakeClient, game, observed, page, registry, stream, stub_hints
 
+# The follower totals of the last 24 hours are one database document.
+pytestmark = pytest.mark.usefixtures("followers")
+
 
 def initial_state(*, game_id="1", released=None, viewers=8000, at=NOW - timedelta(days=1)):
     released = released or NOW - timedelta(days=5)
