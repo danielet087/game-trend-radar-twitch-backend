@@ -102,7 +102,7 @@ test("404 bootstrap dispatches this hour with explicit safe inputs", async () =>
   assert.equal((await check(api)).action, "dispatch");
   assert.equal(api.posts().length, 1);
   assert.deepEqual(JSON.parse(api.posts()[0].options.body), {
-    ref: "main", inputs: { target_slot: SLOT, trigger_source: "cloudflare", force: "false" },
+    ref: "main", inputs: { target_slot: SLOT, trigger_source: "cloudflare", force: "false" }, return_run_details: true,
   });
 });
 

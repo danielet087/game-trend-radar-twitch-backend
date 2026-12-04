@@ -1,6 +1,6 @@
 # Game Trend Radar 排程控制器（Cloudflare Workers）
 
-十六項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30 * * * *`，每天 120 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV、D1 或常駐伺服器，也沒有可由網頁呼叫的執行端點。
+十六項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
 
 ## 正式排程與設定
 
@@ -20,18 +20,19 @@
 | `storage_retention` | 每日 04:30 | `game-trend-radar-backend` | `storage-evidence-retention.yml` | — （排程派發即套用，單次上限 200 筆） |
 | `twitch_archive` | 每日 03:30 | `game-trend-radar-twitch-backend` | `archive-twitch-history.yml` | — （封存後移除已驗證的舊日檔） |
 | `credentials_frontend`／`credentials_backend`／`credentials_twitch`／`credentials_content` | 每日 05:30 | 四個儲存庫各一 | `credential-expiry.yml` | — （只記錄金鑰到期日與是否有效，不記內容） |
-| `frontend_pages` | 每小時第 30 分 | `game-trend-radar` | `pages-deploy.yml` | — （把這一小時只改 `data/**` 的 commit 一起部署上線；其他 push 仍立即部署） |
+| `frontend_pages` | 每小時第 30 分；第 45 分補派（第 30 分之後沒有成功的部署才派） | `game-trend-radar` | `pages-deploy.yml` | — （把這一小時只改 `data/**` 的 commit 一起部署上線；其他 push 仍立即部署） |
 
-IGDB（NS／NS2／PS5）的收集程式與候選資料位於獨立的 `game-trend-radar-igdb-backend`；`collect-nintendo.yml` 留在既有 Twitch 儲存庫，只負責在 runner 安全沿用現有 IGDB／Twitch 憑證並執行 IGDB 主機收集器。IGDB 主機收集使用獨立 workflow 與 concurrency，不經過 Twitch 直播或 Steam Followers 佇列。每日 08:30 重用原有 30 分 Cron tick，因此不新增 Cron，也不增加每天 120 個 tick；Cloudflare PAT 仍只需原先四個儲存庫，不必新增 IGDB 後端儲存庫權限。
+IGDB（NS／NS2／PS5）的收集程式與候選資料位於獨立的 `game-trend-radar-igdb-backend`；`collect-nintendo.yml` 留在既有 Twitch 儲存庫，只負責在 runner 安全沿用現有 IGDB／Twitch 憑證並執行 IGDB 主機收集器。IGDB 主機收集使用獨立 workflow 與 concurrency，不經過 Twitch 直播或 Steam Followers 佇列。每日 08:30 重用原有 30 分 Cron tick，因此不新增 Cron，也不增加 tick；Cloudflare PAT 仍只需原先四個儲存庫，不必新增 IGDB 後端儲存庫權限。
 
-簡介補查使用獨立的 `steam_descriptions` workflow 與 concurrency，每六小時重用既有 30 分 Cron tick，不增加每天 120 個 tick，也不需要新的 Secret 或 PAT 儲存庫權限。它依各遊戲的簡介期限與失敗冷卻決定本輪工作；當天較早時段成功不會略過下一時段。07:30／19:30 可與內容對帳並行，發布端必須從最新前端資料合併、保留有效簡介並讓官方中文優先，沒有中文時顯示英文原文。
+簡介補查使用獨立的 `steam_descriptions` workflow 與 concurrency，每六小時重用既有 30 分 Cron tick，不增加 tick，也不需要新的 Secret 或 PAT 儲存庫權限。它依各遊戲的簡介期限與失敗冷卻決定本輪工作；當天較早時段成功不會略過下一時段。07:30／19:30 可與內容對帳並行，發布端必須從最新前端資料合併、保留有效簡介並讓官方中文優先，沒有中文時顯示英文原文。
 
 Twitch 以外的十五個 workflow 接受 `target_slot` 與 `trigger_source=cloudflare`；`target_slot` 使用原定到期時刻的 UTC ISO 字串，包含分鐘，並且 `run-name` 須含獨立 `slot=<同一時刻>` 欄位。例如 `Steam growth | slot=2026-10-02T17:15:00Z | cloudflare`。Twitch 仍使用 UTC 整點小時作為 slot。
 
 正式設定如下，`wrangler.toml` 是 Git 連接及 CLI 部署時的設定來源：
 
 - `RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_frontend,credentials_backend,credentials_twitch,credentials_content,frontend_pages"`；Twitch 保持內建啟用。網站部署（`frontend_pages`，2026-11-18 起）沒有 GitHub 原生 cron 備援：Worker 停止時收集也一起停止；最近一次部署上線超過 3 小時，看門狗會開警示。維護工作（2026-11-16 起加入）的 GitHub 原生 cron 只是盡力而為（每小時的 storage sync 實際每 4–6 小時才跑一次），因此改由這裡派發，原生 cron 保留作備援。
-- `crons = ["0,5,15,17,30 * * * *"]`，只保留這一個 Cron。
+- `crons = ["0,5,15,17,30,45 * * * *"]`，只保留這一個 Cron。
+- `SCHEDULER_LOG`：D1 `radar-scheduler-log` 的 binding，存每個 tick 的決定（見「派工紀錄」）。
 - 四個儲存庫的 workflow 已支援相應輸入、run-name 與既有 concurrency。每日刷新在真正重設進度前檢查 slot，避免相同時段重複重設。
 - 八種工作均不使用 GitHub 原生 `schedule`，保留 `workflow_dispatch` 與必要的 push/CI 入口；不恢復舊的一次性手動工作排程。Cloudflare 派發後仍需對照 Actions 與資料發布結果，不能只憑 Cron 存在判定收集成功。
 
@@ -43,7 +44,7 @@ Worker 每小時派發看門狗時，會用 `GET /rate_limit`（不耗額度）�
 
 可使用 `probeSchedulerPermissions(env)` 做 read-only 檢查：它只 GET 固定 workflow，對每個目的回報讀取結果，完全不 dispatch。GET 成功只能確認 Actions 讀取與 workflow 存在，**不能證明 Actions write 權限**；實際派發被拒絕時仍會以 403 停止該工作，不會改派其他目的地。
 
-單一 Cron 每天產生 120 個 tick，每次只查原定 Cron 分鐘到期的工作；額外的檢查只有 Twitch 第 15、30 分（那一小時還沒收集或收集都失敗）與官方 Followers 第 15 分（那一小時整點沒有派出），其他分鐘不重試。延遲到同一小時內的 Twitch、Followers 補漏與前端分析仍可執行；跨小時則略過，避免補造舊時段觀測。每日刷新、成長與內容工作僅接受原定台灣日期內的延遲，不跨日補跑。傳入 workflow 的 slot 始終是原定到期時刻；Twitch 收集仍記錄實際量測時間。
+單一 Cron 每天產生 144 個 tick，每次只查原定 Cron 分鐘到期的工作；額外的檢查只有 Twitch 第 15、30 分（那一小時還沒收集或收集都失敗）、官方 Followers 第 15 分（那一小時整點沒有派出）與網站部署第 45 分（第 30 分之後沒有成功的部署：沒派出、或部署失敗；之後才 push 部署成功的也算部署過），其他分鐘不重試。延遲到同一小時內的 Twitch、Followers 補漏與前端分析仍可執行；跨小時則略過，避免補造舊時段觀測。每日刷新、成長與內容工作僅接受原定台灣日期內的延遲，不跨日補跑。傳入 workflow 的 slot 始終是原定到期時刻；Twitch 收集仍記錄實際量測時間。
 
 Twitch 以外的工作會查 active 狀態與分頁執行紀錄。同 slot 已嘗試不重送；每日候選與 Steam 成長另每六小時檢查，當天任一完整成功便跳過後續時段，失敗／取消／未執行則在下一檢查時段重試，仍在排隊或執行時等待。日期以 Asia/Taipei 計算，讀取範圍從當日午夜開始，不把前日成功沿用到今天。每日候選只採信當日有效排程 slot，手動的一個批次續跑不算每日刷新成功；同日重試續用已保存的候選進度，不再次重設。成長需該次 run 的 `Require complete growth coverage` 步驟成功，429、部分量測、錯誤或覆蓋不足會在保存／發布成果後使 workflow 失敗，舊版顯示成功卻沒有此驗證的 run 不阻止重試。成長／Followers 另查同 concurrency 群組的已知工作；07:15／13:15／19:15 成長重試可排在正在執行的 Followers 後面，由共用 GitHub concurrency 鎖依序執行，避免每次重試都撞上整點收集而無法啟動；若已有排隊／等待中的工作則不再派發。候選重試會先等待既有成長或官方 Followers 工作結束；候選重試與整點 Followers 同時到期時先檢查候選，候選需執行或等待時該輪 Followers 等待，避免尚未可見的派發競爭。Followers 第 15 分的補派也一樣：07:15／13:15／19:15 先檢查成長，成長需執行或等待時那一小時的 Followers 等待；補派沿用同一小時整點的 slot（後端到該小時結束前都接受），那個 slot 已有任何執行（成功、失敗或取消）就不再派；本 isolate 在整點嘗試過、但已過 10 分鐘時，改由 GitHub 執行紀錄判斷。三個相關手動一次性 workflow 僅列為 active blockers，不列入排程或 dispatch 清單。
 
@@ -105,7 +106,7 @@ GitHub 原本第 17 分的 Twitch 定時排程已移除。手動及必要的 pus
 
 首次部署後，在 Worker 的 **Settings → Variables and Secrets** 新增執行時 **Secret** `GITHUB_ACTIONS_TOKEN`，填入上述 GitHub token 並套用變更。既有 Secret 使用同一 PAT 且值未變時直接保留；新建或重新產生 token 才更新它。不要填在 Build variables and secrets；建置用 Secret 不會自動成為執行時的 Secret。
 
-Git 連接方式會執行 Wrangler 並套用設定檔，包括單一 `0,5,15,17,30 * * * *` Cron、七項 enable 清單、一般變數、日誌與關閉 HTTP 路由。`No URLs enabled` 是預期設定，不需要新增網域。往後推送 `main` 會依 Cloudflare Builds 的分支與路徑設定觸發部署；程式成功部署不等於已成功觸發採集，仍需確認 Secret、Cron 與執行紀錄。
+Git 連接方式會執行 Wrangler 並套用設定檔，包括單一 `0,5,15,17,30,45 * * * *` Cron、D1 binding、七項 enable 清單、一般變數、日誌與關閉 HTTP 路由。`No URLs enabled` 是預期設定，不需要新增網域。往後推送 `main` 會依 Cloudflare Builds 的分支與路徑設定觸發部署；程式成功部署不等於已成功觸發採集，仍需確認 Secret、Cron 與執行紀錄。
 
 若出現 `Latest build failed`，開啟該次建置日誌確認錯誤。Worker 名稱與設定檔不一致會造成 Git 連接部署失敗；修正後應部署最新 commit，不要只重試舊 commit。成功後從 Observability 查看 `dispatch`、`already_published` 或 `workflow_active` 等結果，再對照 GitHub Actions 與前端回條。新 Cron 的設定傳播可能需要最多 15 分鐘。
 
@@ -115,7 +116,7 @@ Git 連接方式會執行 Wrangler 並套用設定檔，包括單一 `0,5,15,17,
 2. 將 `src/worker.mjs` 的完整內容貼入編輯器並部署。程式無外部依賴，可以直接使用；尚未加入 Cron 時不會收集。
 3. 在 Worker 設定的 Variables and Secrets 加入執行時 **Secret** `GITHUB_ACTIONS_TOKEN`，值為上述四個儲存庫 Actions RW 的 GitHub PAT；已有且未換值的 Secret 直接保留。同時新增一般變數 `RADAR_ENABLED_JOBS`，值為 `steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily`，並套用變更。只貼程式而沒設定這個 enable 清單，七個非 Twitch 工作仍會停用。
 4. 在 Domains & Routes 停用 `workers.dev` 路由與 Preview URLs；這個 Worker 只需要排程，即使誤開網址也只會回傳 404。
-5. 在 Triggers / Cron Triggers 將原項目改為單一 `0,5,15,17,30 * * * *`，移除舊的 `5 * * * *`、`*/5 * * * *` 或重複項目。Cron 使用 UTC，新增或修改可能需要最多 15 分鐘傳播；台灣的分鐘數相同，每日時段由程式依 UTC+8 選擇。
+5. 在 Triggers / Cron Triggers 將原項目改為單一 `0,5,15,17,30,45 * * * *`，移除舊的 `5 * * * *`、`*/5 * * * *` 或重複項目。Cron 使用 UTC，新增或修改可能需要最多 15 分鐘傳播；台灣的分鐘數相同，每日時段由程式依 UTC+8 選擇。
 6. 確認八個 GitHub 原生定時 `schedule` 已停用，再從 Worker Logs / Observability 查看對應 `job_id` 的下一次檢查結果；搭配 Actions 的 `slot=` 標題確認工作開始與完成。Twitch 另須確認前端回條與歷史 JSON 一起更新。
 
 僅貼上程式的方式不會自動套用儲存庫的 `wrangler.toml`，因此需要手動設定執行時 Secret、enable 清單、Cron 與路由；若日後改用 Git 連接或 CLI 部署，會以該設定檔為準。已採用 Git 連接時，請修改儲存庫宣告設定來變更 Cron 或一般變數，避免只在控制台手改而被下一次 Wrangler 部署覆寫。
@@ -173,13 +174,26 @@ Worker 結構化日誌只包含結果代碼、時段與執行 ID，不輸出 tok
 | `wait` / `slot_dispatch_attempted` | 本 isolate 已嘗試派發同 slot，避免 timeout 後盲目重送 |
 | `skip` / `stale_cron_delivery` | 延遲事件已跨過工作允許的小時或台灣日期 |
 | `skip` / `no_job_due` | 該 Cron 分鐘沒有到期工作 |
+| `dispatch` / `no_deploy_since_slot`、`deploy_failed_since_slot` | 第 45 分補派網站部署：第 30 分之後沒有部署，或部署失敗 |
+| `skip` / `deployed_since_slot` | 第 30 分之後已有成功的部署，第 45 分不補 |
 | `skip` / `job_staged` | 該非 Twitch 工作不在 enable 清單；正式八項開啟時不應出現 |
 | `blocked` / `receipt_redirect_rejected`、`github_runs_redirect_rejected` 或 `github_dispatch_redirect_rejected` | 來源回傳重新導向；沒有跟隨目標網址，也不視為觸發成功 |
 | `blocked` / `receipt_*` 或 `github_*` | 讀取失敗或內容不可信；此次沒有盲目補跑 |
 
+## 派工紀錄
+
+每個 tick 的結果除了寫進 Workers Logs，也寫進 D1 `radar-scheduler-log` 的 `decisions` 表，保留 30 天（2026-12-04 起）。每列是一個到期工作的決定：`at`（決定時間）、`scheduled`（原定 Cron 時刻）、`job_id`、`target_slot`、`action`、`reason`、`run_id`、`retry`，其他欄位（例如 `blocking_workflow`、`attempts`）放在 `detail`。派發時 Worker 用 `return_run_details` 請 GitHub 回傳它建立的執行，`run_id` 就是那個執行；GitHub 沒回傳時派發照樣算成功，只是沒有 `run_id`。
+
+某個時段少了執行，查這張表就分得出原因：沒有那個 tick 的列＝Cron 沒送到或 Worker 沒跑；有列但不是 `dispatch`＝Worker 決定不派，`reason` 是原因；`dispatch` 有 `run_id` 卻找不到那個執行＝GitHub 那邊。紀錄只有結果代碼、時段與執行 ID，跟日誌一樣不含 token、標頭或回應內容；寫入失敗只記一行 `record_failed`，不影響派發。
+
+```sql
+SELECT at, job_id, target_slot, action, reason, run_id FROM decisions
+WHERE at >= '2026-12-04T12:00:00Z' AND job_id = 'frontend_pages' ORDER BY at;
+```
+
 ## 免費額度與限制
 
-單一 Cron 每小時 00、05、15、17、30 分執行，共 120 個 tick／日，每次只查原定分鐘到期的工作，沒有工作到期就直接略過。Twitch 當前小時回條已完成時只讀一次小檔案；待收集時多讀 GitHub 狀態。這個設計使用 Workers 免費方案，不把 20～25 分鐘的 Python 工作搬到 Worker；仍須查看 CPU 與請求用量，確認符合免費方案限制。
+單一 Cron 每小時 00、05、15、17、30、45 分執行，共 144 個 tick／日，每次只查原定分鐘到期的工作，沒有工作到期就直接略過。Twitch 當前小時回條已完成時只讀一次小檔案；待收集時多讀 GitHub 狀態。這個設計使用 Workers 免費方案，不把 20～25 分鐘的 Python 工作搬到 Worker；仍須查看 CPU 與請求用量，確認符合免費方案限制。
 
 - 八項工作使用 Cloudflare 作為唯一固定排程來源；GitHub 原生定時備援已移除。單一 Cron 的其他分鐘不會額外檢查 Twitch，也不會在同 slot 安排定期重試。這不是平台可用性保證，Cloudflare Cron、GitHub API、GitHub runner 或資料來源仍可能延遲／失敗。
 - Worker 記憶體中的進行中檢查與已派發 slot 紀錄只能防護同一 isolate；未使用跨 isolate 的持久鎖。兩個幾乎同時到達不同 isolate 的 Cron 仍可能在 GitHub run 可見前重複 dispatch，不能宣稱 exactly-once。後端 concurrency、執行前回條／slot 檢查及每日重設的持久狀態是必要的防護。
