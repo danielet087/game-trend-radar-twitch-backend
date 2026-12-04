@@ -4,7 +4,7 @@ import json
 import pytest
 
 from radar_backend.state.twitch_history_views import (
-    CLOSE_PATH, COMPACT_PATH, HISTORY_PATH, closing_hour, project_history_views,
+    CLOSE_PATH, HISTORY_PATH, closing_hour, project_history_views,
 )
 
 
@@ -38,23 +38,12 @@ def view(root, base, day):
     return json.loads((root / base / f"{day}.json").read_text())
 
 
-def test_the_compact_view_is_no_longer_written_and_its_last_days_age_out(tmp_path):
-    # No page reads it since the old Twitch page left (2026-12-01).
-    held = {}
-    for day in ("2026-11-29", "2026-11-30", "2026-12-01"):
-        path = tmp_path / COMPACT_PATH / f"{day}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"schema_version": 1}\n')
-        held[day] = path
-    day_path = write_day(tmp_path, "2026-12-02", {"2026-12-01T16:00:00Z": hour("2026-12-01T16:20:00Z")})
-    project_history_views(tmp_path, day_path)
-    assert not (tmp_path / COMPACT_PATH / "2026-12-02.json").exists()
-    assert sorted(path.stem for path in (tmp_path / COMPACT_PATH).glob("*.json")) == ["2026-11-30", "2026-12-01"]
-    assert (tmp_path / CLOSE_PATH / "2026-12-02.json").exists()
-    # Two days later the window has passed them all.
+def test_only_the_closing_view_is_written(tmp_path):
+    # The compact view left with the old Twitch page (2026-12-01; its window went on 2026-12-04).
     day_path = write_day(tmp_path, "2026-12-04", {"2026-12-03T16:00:00Z": hour("2026-12-03T16:20:00Z")})
     project_history_views(tmp_path, day_path)
-    assert list((tmp_path / COMPACT_PATH).glob("*.json")) == []
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.json")) == [
+        f"{HISTORY_PATH}2026-12-04.json", f"{CLOSE_PATH}2026-12-04.json"]
 
 
 def test_close_view_matches_the_page_end_of_day_choice(tmp_path):
@@ -105,7 +94,7 @@ def test_backfill_closes_every_day_and_changes_nothing_when_repeated(tmp_path):
         write_day(tmp_path, day, {f"{day}T01:00:00Z": hour(f"{day}T01:10:00Z")})
     project_history_views(tmp_path)
     assert sorted(path.stem for path in (tmp_path / CLOSE_PATH).glob("*.json")) == days
-    assert not (tmp_path / COMPACT_PATH).exists()
+    assert not (tmp_path / "data/twitch_history_compact").exists()
     snapshot = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
     project_history_views(tmp_path)
     assert snapshot == {path: path.read_bytes() for path in tmp_path.rglob("*.json")}

@@ -436,8 +436,7 @@ def test_asmr_music_skip_metadata_streams_and_followers_without_hiding_later_gam
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
-                                registry_path=registry(tmp_path), include_filtered_audience=True,
-                                followers_cache_path=tmp_path / "followers.json")
+                                registry_path=registry(tmp_path), include_filtered_audience=True)
     assert batches == [["103"]]
     assert [params["game_id"] for endpoint, params in client.calls if endpoint == "streams"] == ["3"]
     assert looked_up == ["30"]
@@ -459,8 +458,7 @@ def test_categories_the_owner_does_not_watch_are_not_collected(tmp_path, monkeyp
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
-                                registry_path=registry(tmp_path), include_filtered_audience=True,
-                                followers_cache_path=tmp_path / "followers.json")
+                                registry_path=registry(tmp_path), include_filtered_audience=True)
     assert batches == [["103"]]
     assert [params["game_id"] for endpoint, params in client.calls if endpoint == "streams"] == ["3"]
     assert looked_up == ["30"]
@@ -488,7 +486,7 @@ def test_igdb_miss_skips_all_stream_pages_and_follower_lookups(tmp_path, monkeyp
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
                                 registry_path=registry(tmp_path, {"1": observed("new")}),
-                                include_filtered_audience=True, followers_cache_path=tmp_path / "followers.json")
+                                include_filtered_audience=True)
     assert batches == [["101", "102", "103", "104"]]
     assert [params["game_id"] for endpoint, params in client.calls if endpoint == "streams"] == ["3", "4"]
     assert set(looked_up) == {"30", "40"}
@@ -522,8 +520,7 @@ def test_unknown_igdb_metadata_keeps_metrics_and_follower_collection(tmp_path, m
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
-                                registry_path=registry(tmp_path), include_filtered_audience=True,
-                                followers_cache_path=tmp_path / "followers.json")
+                                registry_path=registry(tmp_path), include_filtered_audience=True)
     assert looked_up == ["10"]
     assert result["candidate_games"][0]["release_experiment"]["igdb_first_release_date"]["predicted_new"] is None
     assert result["candidate_games"][0]["verification"]["status"] == "pending"
@@ -585,8 +582,7 @@ def test_crossing_thirty_days_during_census_preserves_prefilter_evaluation(tmp_p
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     result = collect_candidates(client_id="test", client_secret="test", client=client,
-                                registry_path=registry(tmp_path), include_filtered_audience=True,
-                                followers_cache_path=tmp_path / "followers.json")
+                                registry_path=registry(tmp_path), include_filtered_audience=True)
     prediction = result["candidate_games"][0]["release_experiment"]["igdb_first_release_date"]
     assert prediction["predicted_new"] is True and prediction["evaluated_at"] == timestamp(NOW)
     assert result["generated_at"] == timestamp(NOW + timedelta(seconds=2))

@@ -4,27 +4,23 @@ Raw day files under data/twitch_history/ remain the authority.
 data/twitch_history_close/<day>.json keeps the last usable hour of each day:
 the census the stream-planning page replays for a past date.
 
-data/twitch_history_compact/ held the newest COMPACT_DAYS days for the old
-Twitch page's 24-hour chart. That page left on 2026-11-29 and no page reads the
-view, so it is no longer written (2026-12-01, the owner: 「確認真的沒有使用就停掉」).
-Its last days leave the window as they always did, by 2026-12-04; then the
-window and COMPACT_PATH can go.
+data/twitch_history_compact/ held the newest three days for the old Twitch
+page's 24-hour chart. That page left on 2026-11-29; the view stopped on
+2026-12-01 (the owner: 「確認真的沒有使用就停掉」), its last day left the window
+on 2026-12-04 00:05 and the window went with it.
 
 A view is merged, never rebuilt from a smaller day file, so a day file that was
 recreated with fewer hours cannot erase an hour a view already holds.
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path, PurePosixPath
 import re
 
 HISTORY_PATH = "data/twitch_history/"
-COMPACT_PATH = "data/twitch_history_compact/"
 CLOSE_PATH = "data/twitch_history_close/"
-VIEW_PATHS = (COMPACT_PATH, CLOSE_PATH)
-COMPACT_DAYS = 3
 TAIPEI = timezone(timedelta(hours=8))
 HOUR_MS = 3_600_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -150,10 +146,3 @@ def project_history_views(frontend: Path, day_path: str | None = None) -> None:
         closing = close_view(_existing(close_root / f"{day}.json"), daily)
         if closing is not None:
             _write(close_root / f"{day}.json", closing)
-    # The compact view is no longer written; its last days leave the window as before.
-    first_compact = (date.fromisoformat(days[-1]) - timedelta(days=COMPACT_DAYS - 1)).isoformat()
-    compact_root = frontend / COMPACT_PATH
-    if compact_root.exists():
-        for path in compact_root.glob("*.json"):
-            if _DAY.fullmatch(path.stem) and path.stem < first_compact:
-                path.unlink()

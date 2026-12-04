@@ -15,7 +15,6 @@ class CollectionRequest:
     verification_registry: str
     release_dates: str
     no_release_hints: bool
-    followers_cache: str
     tracking_state: str | None
     steam_catalog: str | None
     steam_mapping: str | None

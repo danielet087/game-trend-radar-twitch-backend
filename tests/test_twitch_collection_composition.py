@@ -161,7 +161,7 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
     dump(registry, {"schema_version": 1, "observations": {"1": badge()}})
     dump(dates, {"schema_version": 1, "records": {}})
     before_files = {path: path.read_bytes() for path in (registry, dates)}
-    output, cache = tmp_path / "result.json", tmp_path / "followers.json"
+    output = tmp_path / "result.json"
     request = CollectionRequest(
         **vars(
             collect_twitch.build_parser().parse_args(
@@ -172,8 +172,6 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
                     str(registry),
                     "--release-dates",
                     str(dates),
-                    "--followers-cache",
-                    str(cache),
                     "--no-release-hints",
                     "--target-slot",
                     STAMP,
@@ -203,7 +201,7 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
                 reporter=lambda *args, **kwargs: reports.append(args),
             )
         assert not output.exists() and reports == []
-        assert fixtures.followers(follower_cache) is None and not cache.exists()
+        assert fixtures.followers(follower_cache) is None
     else:
         saved = run_collection_job(
             request,
@@ -247,9 +245,9 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
         assert outside["audience_regions"]["zh"]["viewer_count"] == 0
         assert outside["audience_regions"]["zh"]["streamer_count"] == 0
         assert set(payload["tracking_state"]["games"]) == {"1", "2"}
-        # The follower totals are one database document; the --followers-cache path is not written.
+        # The follower totals are one database document.
         cached = fixtures.followers(follower_cache)
-        assert set(cached) == {"101", "102"} and not cache.exists()
+        assert set(cached) == {"101", "102"}
         assert "fake-token" not in json.dumps(cached) + output.read_text()
         assert "job_result" not in payload
     assert tracking == original_tracking

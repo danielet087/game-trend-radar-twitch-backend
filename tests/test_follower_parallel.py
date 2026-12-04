@@ -86,7 +86,7 @@ def helix(monkeypatch):
 def resolver(tmp_path, session, **kwargs):
     kwargs.setdefault("utcnow", lambda: NOW)
     kwargs.setdefault("parallel_start_spacing", 0)
-    return facade.FollowerResolver(Client(session), tmp_path / "followers.json", **kwargs)
+    return facade.FollowerResolver(Client(session), **kwargs)
 
 
 def census():
@@ -194,7 +194,7 @@ def test_concurrency_must_be_a_small_integer(tmp_path, value):
 def test_canonical_adapter_offers_the_same_parallel_composition(tmp_path, monkeypatch):
     fake = Helix()
     monkeypatch.setattr(adapter.requests, "Session", lambda: Session(fake))
-    lookup = adapter.FollowerResolver(Client(SharedOnly()), tmp_path / "followers.json",
+    lookup = adapter.FollowerResolver(Client(SharedOnly()),
                                       utcnow=lambda: NOW, concurrency=2, parallel_start_spacing=0)
     assert lookup.prefetch(["100", "101", "102"]) == 3
     assert sorted(fake.requests) == ["100", "101", "102"]

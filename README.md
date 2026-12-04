@@ -153,9 +153,10 @@ Helix 的直播語言不等於主播所在地。目前提供 `language_streamers
 | `data/twitch_tracking.json` | 持續追蹤狀態、首次收錄依據與最後觀測；退出後仍保留紀錄 |
 | `data/twitch_steam_mapping.json` | Steam／IGDB／Twitch ID 對照、Steam 補充資訊與待配對狀態 |
 | `data/twitch_history/YYYY-MM-DD.json` | 以台灣日期分檔、以 UTC 小時為索引的人數歷史；網站只保留最新 3 個台灣日期，更早的完整原始檔在 Releases `twitch-history-YYYY-MM` |
-| `data/twitch_history_compact/YYYY-MM-DD.json` | 舊 Twitch 頁的 24 小時圖表用（只留圖表欄位、最新 3 個台灣日期）。舊頁 11-29 併入開台選題後沒有頁面讀，2026-12-01 起不再寫；剩下的檔照原本的 3 天輪替，12-04 前移除 |
 | `data/twitch_history_close/YYYY-MM-DD.json` | 當天最後一個有效小時的完整快照，供開台選題重播過去日期 |
 | `data/twitch_collection_status.json` | 與 latest/history 同 commit 發布的小型成功紀錄，供外部監控及防重複檢查 |
+
+舊 Twitch 頁 24 小時圖表用的 `data/twitch_history_compact/` 已拿掉：舊頁 11-29 併入開台選題後沒有頁面讀，2026-12-01 起不再寫，最後一個檔 2026-12-04 00:05 離開資料庫，之後程式也不再處理這個目錄。
 
 新版 workflow 輸出 `collection_schedule`：`target_slot` 為要求收集的 UTC 小時，另保存 `trigger_source`、GitHub `run_id` 與 `run_attempt`。歷史小時與 `observed_slot` 採**實際開始收集時間**；`generated_at`／receipt 的 `completed_at` 是完成時間，每個遊戲仍保留自己的分頁量測起訖。跨小時完成不代表下一小時的觀察，延遲也不會偽裝成過去的量測。既有未帶此 metadata 的舊歷史保持原樣，不自動改寫日期或倒填缺口。
 
@@ -230,7 +231,6 @@ python -m scripts.reconcile_steam_metadata --frontend-dir /path/to/frontend
 | `--steam-mapping` | 未指定 | 與名單同版本的 ID 對照；首次部署為空表，正式排程必填 |
 | `--release-dates` | `data/twitch_release_dates.json` | 有來源與擷取時間的 Twitch 原始發售日期匯入檔 |
 | `--no-release-hints` | 不啟用 | 加上此旗標即可略過 IGDB 及其 30 天收集篩選 |
-| `--followers-cache` | `.cache/twitch_followers.json` | 已不使用：追隨總數 24 小時快取保存在資料庫 |
 | `--followers-max-calls` | 不限制 | 可選診斷限制；設 0 只使用有效快取，正式排程不設定 |
 | `--followers-max-seconds` | 不另設限制 | 可選診斷限制；平常只受整輪收集期限約束 |
 | `--no-filtered-audience` | 不啟用 | CLI 預設計算篩選指標；加上此旗標可略過，原指標不變 |

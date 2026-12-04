@@ -10,7 +10,7 @@ from radar_core.publication import PublicationReceipt, publish_with_retry, snaps
 from radar_backend.state import twitch_views_store as views_store
 from radar_backend.state.json_snapshot import write_json
 from radar_backend.state.twitch_series import SERIES_PATH, project_series
-from radar_backend.state.twitch_history_views import VIEW_PATHS, project_history_views
+from radar_backend.state.twitch_history_views import CLOSE_PATH, project_history_views
 from radar_backend.state.twitch_profiles import PROFILES_PATH, project_profiles
 from radar_backend.domain.twitch_profiles import PROFILES_KEY
 from radar_backend.adapters.twitch_snapshot import (
@@ -19,7 +19,7 @@ from radar_backend.adapters.twitch_snapshot import (
 )
 
 PUBLICATION_PATHS = (
-    "data/twitch_live.json", "data/twitch_history/", SERIES_PATH, *VIEW_PATHS,
+    "data/twitch_live.json", "data/twitch_history/", SERIES_PATH, CLOSE_PATH,
     STATUS_PATH, TRACKING_PATH, MAPPING_PATH, DISCOVERY_PATH, PROFILES_PATH,
     # Owned only so each attempt reads the flag from the same database
     # snapshot as everything else; the merge never changes it.

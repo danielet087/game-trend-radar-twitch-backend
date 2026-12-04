@@ -56,9 +56,7 @@ class Client:
 
 def lookup(tmp_path, responses=(), **kwargs):
     client = Client(responses)
-    resolver = audience.FollowerResolver(
-        client, tmp_path / "followers.json", utcnow=lambda: NOW, **kwargs
-    )
+    resolver = audience.FollowerResolver(client, utcnow=lambda: NOW, **kwargs)
     return resolver, client
 
 
@@ -233,7 +231,7 @@ def test_a_busy_database_skips_the_save_and_keeps_the_stored_cache(tmp_path, cap
     assert backup.waited == 180 and "private-token" not in caplog.text
     backup.release()
     assert fixtures.followers() == {"9": record(3000)}
-    # Nothing is written beside the unused --followers-cache path either.
+    # Nothing is written to a file either.
     assert list(tmp_path.iterdir()) == []
     assert resolver.save() is True
     assert fixtures.followers() == {"9": record(3000), "1": record(2001)}
@@ -300,14 +298,12 @@ def test_application_can_run_with_all_time_transport_and_cache_ports_in_memory()
     writes, calls = [], []
     resolver = application.FollowerResolver(
         Client(),
-        "memory",
         max_calls=1,
         utcnow=lambda: NOW,
         monotonic=lambda: 0,
         sleep=lambda seconds: pytest.fail("sleep"),
-        path_type=lambda value: value,
-        load_cache=lambda path: {"followers": {"2": record()}},
-        save_cache=lambda path, rows: writes.append((path, rows)) or True,
+        load_cache=lambda: {"followers": {"2": record()}},
+        save_cache=lambda rows: writes.append(rows) or True,
         fresh_record=lambda row, now: audience._fresh_record(row, now),
         timestamp=timestamp,
         request=lambda client, user, remaining: calls.append((user, remaining)) or Response(3000),
@@ -319,7 +315,7 @@ def test_application_can_run_with_all_time_transport_and_cache_ports_in_memory()
     assert resolver.resolve("3") is None and resolver.stop_reason == "call_budget_exhausted"
     assert calls == [("1", math.inf)]
     assert resolver.save() is True
-    assert writes == [("memory", {"2": record(), "1": record(3000)})]
+    assert writes == [{"2": record(), "1": record(3000)}]
 
 
 def test_priority_changes_lookup_order_without_reordering_candidates_and_saves(tmp_path):
@@ -384,7 +380,7 @@ def test_legacy_resolver_uses_patched_runtime_helpers_after_construction(tmp_pat
     from collectors import twitch_audience as legacy
 
     client = Client([2001])
-    resolver = legacy.FollowerResolver(client, tmp_path / "legacy.json", utcnow=lambda: NOW)
+    resolver = legacy.FollowerResolver(client, utcnow=lambda: NOW)
     seen = []
     monkeypatch.setattr(legacy, "_fresh_record", lambda row, now: seen.append((row, now)) or None)
     monkeypatch.setattr(legacy, "timestamp", lambda value: "patched timestamp")

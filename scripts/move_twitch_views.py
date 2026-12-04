@@ -11,7 +11,7 @@ Twitch publication lane:
    frontend copy is authoritative, so it wins),
 2. checks that both copies are identical, file by file,
 3. records data/publication/twitch_views.json with "home": "database", and
-4. removes the four directories from the frontend source.
+4. removes the view directories (views_store.PREFIXES) from the frontend source.
 
 Running it again after the move only drops views that a stale writer put back.
 

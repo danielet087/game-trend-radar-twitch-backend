@@ -48,7 +48,7 @@ class FollowerClient:
 
 def resolver(tmp_path, responses=(), **kwargs):
     client = FollowerClient(responses)
-    return FollowerResolver(client, tmp_path / "followers.json", utcnow=lambda: NOW, **kwargs), client
+    return FollowerResolver(client, utcnow=lambda: NOW, **kwargs), client
 
 
 def save_cache(rows, schema=1):
@@ -166,7 +166,7 @@ def test_same_run_memo_rechecks_24_hour_boundary_and_refreshes(tmp_path):
     save_cache({"1": record(1500, timedelta(hours=24) - timedelta(seconds=1))})
     clock = [NOW]
     client = FollowerClient([900])
-    lookup = FollowerResolver(client, tmp_path / "followers.json", utcnow=lambda: clock[0])
+    lookup = FollowerResolver(client, utcnow=lambda: clock[0])
     assert lookup.resolve("1") == 1500
     clock[0] += timedelta(seconds=2)
     assert lookup.resolve("1") == 900 and lookup.calls == 1
@@ -198,7 +198,7 @@ def test_collection_keeps_raw_metrics_no_channel_leak_and_only_queries_final_can
         setattr(base, key, getattr(network, key))
     result = collect_candidates(client_id="fixture", client_secret="fixture", client=base, now=NOW,
                                 registry_path=registry(tmp_path, {"3": observed("new")}), include_release_hints=False,
-                                include_filtered_audience=True, followers_cache_path=tmp_path / "followers.json")
+                                include_filtered_audience=True)
     rows = {row["game_id"]: row for row in result["candidate_games"]}
     assert rows["2"]["viewer_count"] == 7119 and rows["2"]["streamer_count"] == 3
     assert rows["2"]["median_viewer_count"] == 10
@@ -219,7 +219,8 @@ def test_cli_enables_filter_and_only_defaults_to_collection_deadline():
     assert args.no_filtered_audience is False
     assert args.followers_max_calls is None and args.followers_max_seconds is None
     assert args.max_collection_seconds == 1500
-    assert args.followers_cache == ".cache/twitch_followers.json"
+    # The follower totals live in the database (2026-12-03); the old file path option is gone (2026-12-04).
+    assert not hasattr(args, "followers_cache")
 
 
 def test_default_finishes_more_than_1000_channels_and_300_seconds(tmp_path):
@@ -266,7 +267,7 @@ def test_shared_deadline_passes_only_remaining_time_then_reuses_cache_next_run(t
             setattr(base, key, getattr(network, key))
         return collect_candidates(client_id="fixture", client_secret="fixture", client=base, now=NOW,
                                   registry_path=registry(tmp_path), include_release_hints=False,
-                                  include_filtered_audience=True, followers_cache_path=tmp_path / "followers.json",
+                                  include_filtered_audience=True,
                                   max_collection_seconds=8, monotonic=lambda: clock[0])
 
     first_network = FollowerClient([2000])

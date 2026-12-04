@@ -28,7 +28,6 @@ class FollowerResolver:
     def __init__(
         self,
         client,
-        cache_path,
         *,
         max_calls: int | None = None,
         max_seconds: float | None = None,
@@ -39,7 +38,6 @@ class FollowerResolver:
         utcnow,
         monotonic,
         sleep,
-        path_type,
         load_cache,
         save_cache,
         fresh_record,
@@ -62,7 +60,7 @@ class FollowerResolver:
         if not math_module().isfinite(parallel_start_spacing) or parallel_start_spacing < 0:
             raise ValueError("Parallel start spacing must be finite and non-negative")
         self.parallel_start_spacing = parallel_start_spacing
-        self.client, self.cache_path = (client, path_type(cache_path))
+        self.client = client
         self.max_calls, self.max_seconds = (max_calls, max_seconds)
         self.collection_deadline = collection_deadline
         self.concurrency = concurrency
@@ -86,7 +84,7 @@ class FollowerResolver:
         self.results: dict[str, int | None] = {}
         self.cache: dict[str, dict] = {}
         try:
-            payload = self.load_cache(self.cache_path)
+            payload = self.load_cache()
             now = self.utcnow()
             for user_id, row in payload["followers"].items():
                 if isinstance(user_id, str) and user_id.isascii() and user_id.isdigit():
@@ -311,7 +309,7 @@ class FollowerResolver:
             for user_id, row in self.cache.items()
             if (clean := self.fresh_record(row, now)) is not None
         }
-        return self.save_cache(self.cache_path, rows)
+        return self.save_cache(rows)
 
 
 def filtered_metrics(
