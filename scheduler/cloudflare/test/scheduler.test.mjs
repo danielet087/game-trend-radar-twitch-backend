@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { catchupRetry, checkScheduledJobs, probeSchedulerPermissions, scheduledJobs, SCHEDULE_JOBS, tokenExpiryTimestamp, twitchRetry } from "../src/worker.mjs";
+import worker, { catchupRetry, checkScheduledJobs, pagesRetry, probeSchedulerPermissions, recordDecisions, scheduledJobs, SCHEDULE_JOBS,
+  tokenExpiryTimestamp, twitchRetry } from "../src/worker.mjs";
 
 const ENV = { GITHUB_ACTIONS_TOKEN: "offline-fixture-only",
   RADAR_ENABLED_JOBS: "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily" };
@@ -61,11 +62,11 @@ function fixture({ runs = [], active = {}, activeWorkflows = {}, jobs = [], bloc
   return { fetchImpl, requests, posts: () => requests.filter(({ options }) => options.method === "POST") };
 }
 
-// The other jobs' tests see only their own tick; Twitch's :15/:30 and Followers'
-// :15 recoveries have their own tests.
-function check(api, when, env = ENV, scheduled = when, retryTwitch = false, retryCatchup = false) {
+// The other jobs' tests see only their own tick; Twitch's :15/:30, Followers'
+// :15 and the deploy's :45 recoveries have their own tests.
+function check(api, when, env = ENV, scheduled = when, retryTwitch = false, retryCatchup = false, retryPages = false) {
   return checkScheduledJobs(env, { now: epoch(when), scheduledTime: epoch(scheduled), fetchImpl: api.fetchImpl,
-    retryTwitch, retryCatchup });
+    retryTwitch, retryCatchup, retryPages });
 }
 
 test("Taiwan midnight, year boundaries and daily times produce exact UTC minute slots", () => {
@@ -275,7 +276,7 @@ test("each enabled job sends only its fixed destination and exact due slot input
       ...(id === "steam_daily" ? { refresh_today: "true" } : {}),
       ...(id === "frontend_watchdog" ? { scheduler_token_expires_at: "none" } : {}),
       target_slot: iso(when), trigger_source: "cloudflare",
-    } });
+    }, return_run_details: true });
     // Only the watchdog dispatch looks up the scheduler's own token.
     assert.equal(api.requests.some(({ url }) => url.pathname === "/rate_limit"), id === "frontend_watchdog");
   }
@@ -440,7 +441,7 @@ test("a :15 or :30 tick starts an hour the :05 check never started", async () =>
       reason: "missing_published_collection", attempts: 1, retry: true }]);
     assert.equal(api.posts().length, 1);
     assert.deepEqual(JSON.parse(api.posts()[0].options.body),
-      { ref: "main", inputs: { target_slot: HOUR, trigger_source: "cloudflare", force: "false" } });
+      { ref: "main", inputs: { target_slot: HOUR, trigger_source: "cloudflare", force: "false" }, return_run_details: true });
   }
 });
 
@@ -478,7 +479,7 @@ test("a green run whose collect job failed is retried like a failed run", async 
   assert.deepEqual(await twitchAt(later, "2026-10-14T12:30:00+08:00"), [{ job_id: "twitch", target_slot: HOUR,
     action: "dispatch", reason: "missing_published_collection", attempts: 2, retry: true }]);
   assert.deepEqual(JSON.parse(later.posts()[0].options.body),
-    { ref: "main", inputs: { target_slot: HOUR, trigger_source: "cloudflare", force: "false" } });
+    { ref: "main", inputs: { target_slot: HOUR, trigger_source: "cloudflare", force: "false" }, return_run_details: true });
   // The second attempt is the last one in the hour, green or not.
   const twice = fixture({ runs: [twitchRun(failedAt), twitchRun({ ...failedAt, id: 23457,
     created_at: "2026-10-14T04:15:20Z", updated_at: "2026-10-14T04:16:00Z" })], responder: collectFailed });
@@ -768,7 +769,7 @@ test("a :15 tick starts the Followers hour its :00 tick never started", async ()
   assert.equal(api.posts().length, 1);
   assert.ok(api.posts()[0].url.pathname.endsWith("/steam-official-daily-catchup-250.yml/dispatches"));
   assert.deepEqual(JSON.parse(api.posts()[0].options.body),
-    { ref: "main", inputs: { target_slot: "2026-12-02T07:00:00Z", trigger_source: "cloudflare" } });
+    { ref: "main", inputs: { target_slot: "2026-12-02T07:00:00Z", trigger_source: "cloudflare" }, return_run_details: true });
 });
 
 test("a :15 Followers check starts no second run for its hour and waits for running Steam work", async () => {
@@ -855,5 +856,141 @@ test("maintenance jobs run once at their own slot and never on the shared 30-min
     for (const minute of ["00", "05", "15"]) {
       assert.ok(!at(minute).some((id) => ["frontend_watchdog", "storage_retention", "twitch_archive", ...credentials].includes(id)));
     }
+  }
+});
+
+// The site deploy's :45 recovery (2026-12-03 09:30 and 20:30 Taipei: the :30 tick started no deploy).
+const pagesAt = async (api, when, scheduled = when) =>
+  (await check(api, when, onlyJob("frontend_pages"), scheduled, false, false, true))
+    .filter((item) => item.job_id === "frontend_pages");
+const deploy = (id, created, overrides = {}) => ({ id, status: "completed", conclusion: "success", run_attempt: 1,
+  display_title: `Deploy site to Pages | deploy | slot=${iso(created.replace(/:\d\d:\d\d\+/, ":30:00+"))} | source=cloudflare`,
+  created_at: iso(created), updated_at: iso(created), ...overrides });
+
+test("the deploy is checked again at :45 under its own slot, after the :30 tick", async () => {
+  for (const [when, due] of [["2026-12-04T20:45:00+08:00", true], ["2026-12-04T00:45:00+08:00", true],
+    ["2026-12-04T20:30:00+08:00", false], ["2026-12-04T20:15:00+08:00", false], ["2026-12-04T20:46:00+08:00", false]]) {
+    assert.deepEqual(pagesRetry(epoch(when)), due ? [{ job_id: "frontend_pages", target_slot: iso(when), retry: true }] : []);
+  }
+  // The planned schedule is unchanged: the deploy is due at :30 only, and :45 has nothing else.
+  assert.deepEqual(scheduledJobs("2026-12-04T20:45:00+08:00"), []);
+  const api = fixture();
+  const results = await checkScheduledJobs(onlyJob("frontend_pages"), { now: epoch("2026-12-04T20:45:00+08:00"),
+    scheduledTime: epoch("2026-12-04T20:45:00+08:00"), fetchImpl: api.fetchImpl });
+  assert.deepEqual(results.map((item) => [item.job_id, item.retry]), [["frontend_pages", true]]);
+});
+
+test("a :45 check deploys the hour whose :30 tick started nothing, or whose deploy failed", async () => {
+  const none = fixture();
+  assert.deepEqual(await pagesAt(none, "2026-12-05T20:45:00+08:00"), [{ job_id: "frontend_pages",
+    target_slot: "2026-12-05T12:45:00Z", retry: true, action: "dispatch", reason: "no_deploy_since_slot" }]);
+  assert.equal(none.posts().length, 1);
+  assert.equal(none.posts()[0].url.pathname, "/repos/danielet087/game-trend-radar/actions/workflows/pages-deploy.yml/dispatches");
+  assert.deepEqual(JSON.parse(none.posts()[0].options.body), { ref: "main",
+    inputs: { target_slot: "2026-12-05T12:45:00Z", trigger_source: "cloudflare" }, return_run_details: true });
+  // A deploy that finished before :30 published older data: it does not count.
+  const early = fixture({ runs: [deploy(1, "2026-12-06T20:10:00+08:00", { display_title: "Deploy site to Pages | deploy | slot=manual | source=push" })] });
+  assert.equal((await pagesAt(early, "2026-12-06T20:45:00+08:00"))[0].reason, "no_deploy_since_slot");
+  assert.equal(early.posts().length, 1);
+  const failed = fixture({ runs: [deploy(2, "2026-12-07T20:30:10+08:00", { conclusion: "failure" })] });
+  assert.equal((await pagesAt(failed, "2026-12-07T20:45:00+08:00"))[0].reason, "deploy_failed_since_slot");
+  assert.equal(failed.posts().length, 1);
+});
+
+test("a :45 check starts nothing after a deploy since :30, while one runs, or a second time", async () => {
+  const done = fixture({ runs: [deploy(3, "2026-12-08T20:30:10+08:00")] });
+  assert.deepEqual(await pagesAt(done, "2026-12-08T20:45:00+08:00"), [{ job_id: "frontend_pages",
+    target_slot: "2026-12-08T12:45:00Z", retry: true, action: "skip", reason: "deployed_since_slot", run_id: 3 }]);
+  // A code push that deployed after :30 published everything too.
+  const pushed = fixture({ runs: [deploy(4, "2026-12-09T20:30:10+08:00", { conclusion: "failure" }),
+    deploy(5, "2026-12-09T20:38:00+08:00", { display_title: "Deploy site to Pages | deploy | slot=manual | source=push" })] });
+  assert.equal((await pagesAt(pushed, "2026-12-09T20:45:00+08:00"))[0].reason, "deployed_since_slot");
+  const busy = fixture({ activeWorkflows: { "pages-deploy.yml": { queued: [deploy(6, "2026-12-10T20:44:00+08:00",
+    { status: "queued", conclusion: null })] } } });
+  assert.deepEqual((await pagesAt(busy, "2026-12-10T20:45:00+08:00")).map((item) => [item.action, item.reason, item.run_id]),
+    [["wait", "workflow_active", 6]]);
+  const retried = fixture({ runs: [deploy(7, "2026-12-11T20:45:20+08:00",
+    { conclusion: "failure", display_title: "Deploy site to Pages | deploy | slot=2026-12-11T12:45:00Z | source=cloudflare" })] });
+  assert.equal((await pagesAt(retried, "2026-12-11T20:47:00+08:00", "2026-12-11T20:45:00+08:00"))[0].reason,
+    "slot_already_attempted");
+  for (const api of [done, pushed, busy, retried]) assert.equal(api.posts().length, 0);
+  // A delivery late into the next hour recovers nothing.
+  const late = fixture();
+  assert.equal((await pagesAt(late, "2026-12-12T21:01:00+08:00", "2026-12-12T20:45:00+08:00"))[0].reason, "stale_cron_delivery");
+  assert.equal(late.posts().length, 0);
+});
+
+test("a dispatch records the run GitHub created, and still counts when GitHub does not say", async () => {
+  const created = fixture({ responder: (url) => url.pathname.endsWith("/dispatches")
+    ? json({ workflow_run_id: 987654321, run_url: "https://api.github.com/x", html_url: "https://github.com/x" }) : null });
+  const [result] = await pagesAt(created, "2026-12-13T20:45:00+08:00");
+  assert.deepEqual([result.action, result.run_id], ["dispatch", 987654321]);
+  for (const [index, answer] of [() => new Response("not json", { status: 200 }), () => json({ workflow_run_id: "1" }),
+    () => new Response(null, { status: 204 })].entries()) {
+    const unclear = fixture({ responder: (url) => url.pathname.endsWith("/dispatches") ? answer() : null });
+    const [plain] = await check(unclear, `2026-12-1${4 + index}T12:30:00+08:00`, onlyJob("frontend_pages"));
+    assert.deepEqual([plain.action, plain.reason, "run_id" in plain], ["dispatch", "scheduled_slot_due", false]);
+  }
+});
+
+function decisionLog({ fail = false } = {}) {
+  const rows = [];
+  return {
+    rows,
+    prepare(sql) {
+      const statement = { sql, params: [], bind(...params) { statement.params = params; return statement; } };
+      return statement;
+    },
+    async batch(statements) {
+      if (fail) throw new Error("D1 unavailable");
+      rows.push(...statements.map(({ sql, params }) => ({ sql, params })));
+      return [];
+    },
+  };
+}
+
+test("every decision of a tick is recorded with its slot, reason and run, and kept 30 days", async () => {
+  const db = decisionLog();
+  const now = epoch("2026-12-15T20:45:03+08:00"), scheduledTime = epoch("2026-12-15T20:45:00+08:00");
+  assert.equal(await recordDecisions(db, { now, scheduledTime, results: [
+    { job_id: "frontend_pages", target_slot: "2026-12-15T12:45:00Z", retry: true, action: "dispatch",
+      reason: "no_deploy_since_slot", run_id: 987654321 },
+    { job_id: "twitch", target_slot: "2026-12-15T12:00:00Z", action: "skip", reason: "already_published", run_id: "12345" },
+    { job_id: "steam_catchup", target_slot: "2026-12-15T12:00:00Z", action: "wait", reason: "workflow_active",
+      run_id: 23456, blocking_workflow: "steam-public-growth.yml" },
+    { action: "skip", reason: "no_job_due" },
+  ] }), true);
+  assert.match(db.rows[0].sql, /^CREATE TABLE IF NOT EXISTS decisions/);
+  const at = "2026-12-15T12:45:03.000Z", scheduled = "2026-12-15T12:45:00.000Z";
+  assert.deepEqual(db.rows.slice(1, -1).map((row) => row.params), [
+    [at, scheduled, "frontend_pages", "2026-12-15T12:45:00Z", "dispatch", "no_deploy_since_slot", 987654321, 1, null],
+    [at, scheduled, "twitch", "2026-12-15T12:00:00Z", "skip", "already_published", 12345, 0, null],
+    [at, scheduled, "steam_catchup", "2026-12-15T12:00:00Z", "wait", "workflow_active", 23456, 0,
+      JSON.stringify({ blocking_workflow: "steam-public-growth.yml" })],
+    [at, scheduled, null, null, "skip", "no_job_due", null, 0, null],
+  ]);
+  assert.deepEqual(db.rows.at(-1), { sql: "DELETE FROM decisions WHERE at < ?", params: ["2026-11-15T12:45:03.000Z"] });
+  assert.equal(await recordDecisions(undefined, { now, scheduledTime, results: [] }), false);
+});
+
+test("the scheduled handler records its decisions, and a failed record changes nothing", async () => {
+  const quiet = { log: console.log, error: console.error };
+  const errors = [];
+  console.log = () => {};
+  console.error = (line) => errors.push(line);
+  try {
+    // Minute 06 has no job due, so the tick reads nothing from GitHub.
+    const controller = { scheduledTime: epoch("2026-10-14T12:06:00+08:00") };
+    const db = decisionLog();
+    assert.deepEqual(await worker.scheduled(controller, { ...ENV, SCHEDULER_LOG: db }, {}),
+      [{ action: "skip", reason: "no_job_due" }]);
+    assert.deepEqual(db.rows.slice(1, -1).map((row) => row.params.slice(1)),
+      [["2026-10-14T04:06:00.000Z", null, null, "skip", "no_job_due", null, 0, null]]);
+    assert.deepEqual(await worker.scheduled(controller, { ...ENV, SCHEDULER_LOG: decisionLog({ fail: true }) }, {}),
+      [{ action: "skip", reason: "no_job_due" }]);
+    assert.deepEqual(errors, [JSON.stringify({ component: "radar_scheduler", action: "record_failed" })]);
+    assert.deepEqual(await worker.scheduled(controller, ENV, {}), [{ action: "skip", reason: "no_job_due" }]);
+  } finally {
+    Object.assign(console, quiet);
   }
 });

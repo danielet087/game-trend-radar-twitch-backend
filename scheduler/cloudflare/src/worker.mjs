@@ -111,6 +111,30 @@ function apiOptions(token) {
   };
 }
 
+// Every dispatch asks GitHub for the run it created (return_run_details,
+// 2026-02); the run ID goes into the decision log, so a missing run can be
+// told apart from a dispatch that was never sent. GitHub accepted the request
+// once it answered 2xx: an unreadable or absent answer still counts as a
+// dispatch, only without the run ID.
+async function dispatchWorkflow(fetchImpl, settings, ref, inputs) {
+  const options = apiOptions(settings.token);
+  const response = await request(fetchImpl,
+    `${API_ROOT}/repos/${settings.owner}/${settings.repo}/actions/workflows/${settings.workflow}/dispatches`, {
+      ...options,
+      method: "POST",
+      headers: { ...options.headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ ref, inputs, return_run_details: true }),
+    }, "github_dispatch");
+  if (response.status === 204) return {};
+  try {
+    const details = await readJson(response, "github_dispatch");
+    return Number.isSafeInteger(details?.workflow_run_id) && details.workflow_run_id > 0
+      ? { run_id: details.workflow_run_id } : {};
+  } catch {
+    return {};
+  }
+}
+
 function runsUrl(settings, query = {}) {
   const url = new URL(`${API_ROOT}/repos/${settings.owner}/${settings.repo}/actions/workflows/${settings.workflow}/runs`);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
@@ -259,15 +283,9 @@ export async function checkAndDispatch(env, { now = Date.now(), fetchImpl = fetc
     return { ...base, action: "wait", reason: "retry_cooldown", attempts: attemptCount };
   }
 
-  const url = `${API_ROOT}/repos/${settings.owner}/${settings.repo}/actions/workflows/${settings.workflow}/dispatches`;
-  const options = apiOptions(settings.token);
-  await request(fetchImpl, url, {
-    ...options,
-    method: "POST",
-    headers: { ...options.headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: settings.branch, inputs: { target_slot: slot, trigger_source: "cloudflare", force: "false" } }),
-  }, "github_dispatch");
-  return { ...base, action: "dispatch", reason: "missing_published_collection", attempts: attemptCount + 1 };
+  const created = await dispatchWorkflow(fetchImpl, settings, settings.branch,
+    { target_slot: slot, trigger_source: "cloudflare", force: "false" });
+  return { ...base, action: "dispatch", reason: "missing_published_collection", attempts: attemptCount + 1, ...created };
 }
 
 // New jobs are opt-in through RADAR_ENABLED_JOBS; production enables all fourteen.
@@ -366,6 +384,17 @@ export function catchupRetry(time) {
   const { taipeiHours } = SCHEDULE_JOBS.find((job) => job.id === "steam_catchup");
   return new Date(epoch).getUTCMinutes() === CATCHUP_RETRY_MINUTE && taipeiHours.includes(taipeiHour)
     ? [{ job_id: "steam_catchup", target_slot: hourSlot(epoch), retry: true }] : [];
+}
+
+// The site's hourly deploy is checked again at :45 (2026-12-03 09:30 and 20:30
+// Taipei started no deploy, so the site's data stayed an hour old). The
+// recovery deploys under its own :45 slot.
+const PAGES_RETRY_MINUTE = 45;
+
+export function pagesRetry(time) {
+  const epoch = clockEpoch(time);
+  return new Date(epoch).getUTCMinutes() === PAGES_RETRY_MINUTE
+    ? [{ job_id: "frontend_pages", target_slot: minuteSlot(epoch), retry: true }] : [];
 }
 
 export function scheduledJobs(time) {
@@ -546,30 +575,55 @@ async function checkAdditionalJob(job, settings, slot, fetchImpl, now, retry = f
       return { ...base, action: "skip", reason: success ? "slot_completed" : "slot_already_attempted",
         run_id: (success || matching[0]).id };
     }
-    const options = apiOptions(jobSettings.token);
     const reported = job.reportsSchedulerToken
       ? { scheduler_token_expires_at: await schedulerTokenExpiry(fetchImpl, jobSettings) } : {};
     // Mark before POST: a timeout can mean GitHub accepted the dispatch but its
     // response was lost. Do not blindly repeat a daily progress reset.
     attemptedSlots.set(key, now);
-    await request(fetchImpl,
-      `${API_ROOT}/repos/${jobSettings.owner}/${jobSettings.repo}/actions/workflows/${jobSettings.workflow}/dispatches`, {
-        ...options,
-        method: "POST",
-        headers: { ...options.headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ref: "main", inputs: { ...job.inputs, ...reported, target_slot: slot, trigger_source: "cloudflare" } }),
-      }, "github_dispatch");
-    return { ...base, action: "dispatch", reason: "scheduled_slot_due" };
+    const created = await dispatchWorkflow(fetchImpl, jobSettings, "main",
+      { ...job.inputs, ...reported, target_slot: slot, trigger_source: "cloudflare" });
+    return { ...base, action: "dispatch", reason: "scheduled_slot_due", ...created };
   } finally {
     inflightJobs.delete(job.id);
   }
 }
 
-// retryTwitch / retryCatchup: the :15/:30 Twitch and :15 Followers recoveries
-// (on in production; the tests of the other jobs leave them out so they see
-// only their own tick).
+// The :45 recovery deploys once when no deploy created since this hour's :30
+// succeeded and none is queued or running: the :30 dispatch started nothing,
+// or its deploy failed. A code push deploying after :30 counts as the deploy.
+async function checkPagesRecovery(job, settings, slot, fetchImpl, now) {
+  const base = { job_id: job.id, target_slot: slot, retry: true };
+  const due = timestamp(slot) - (PAGES_RETRY_MINUTE - job.minute) * 60_000;
+  const key = `${job.id}:${slot}`;
+  if (attemptedSlots.has(key)) return { ...base, action: "wait", reason: "slot_dispatch_attempted" };
+  if (inflightJobs.has(job.id)) return { ...base, action: "wait", reason: "controller_check_active" };
+  inflightJobs.add(job.id);
+  try {
+    const jobSettings = settingsForJob(settings, job);
+    const active = await activeRun(fetchImpl, jobSettings);
+    if (active) return { ...base, action: "wait", reason: "workflow_active", run_id: active.id };
+    const runs = await recentRuns(fetchImpl, jobSettings, slot);
+    const justStarted = runs.find((run) => run.status !== "completed");
+    if (justStarted) return { ...base, action: "wait", reason: "workflow_active", run_id: justStarted.id };
+    const sinceDue = runs.filter((run) => timestamp(run.created_at) >= due);
+    const deployed = sinceDue.find((run) => run.conclusion === "success");
+    if (deployed) return { ...base, action: "skip", reason: "deployed_since_slot", run_id: deployed.id };
+    const recovered = runs.find((run) => namedForSlot(run, slot));
+    if (recovered) return { ...base, action: "skip", reason: "slot_already_attempted", run_id: recovered.id };
+    attemptedSlots.set(key, now);
+    const created = await dispatchWorkflow(fetchImpl, jobSettings, "main", { target_slot: slot, trigger_source: "cloudflare" });
+    return { ...base, action: "dispatch", reason: sinceDue.length ? "deploy_failed_since_slot" : "no_deploy_since_slot",
+      ...created };
+  } finally {
+    inflightJobs.delete(job.id);
+  }
+}
+
+// retryTwitch / retryCatchup / retryPages: the :15/:30 Twitch, :15 Followers
+// and :45 deploy recoveries (on in production; the tests of the other jobs
+// leave them out so they see only their own tick).
 export async function checkScheduledJobs(env, {
-  now = Date.now(), scheduledTime = now, fetchImpl = fetch, retryTwitch = true, retryCatchup = true,
+  now = Date.now(), scheduledTime = now, fetchImpl = fetch, retryTwitch = true, retryCatchup = true, retryPages = true,
 } = {}) {
   const epoch = clockEpoch(now);
   const scheduledEpoch = clockEpoch(scheduledTime);
@@ -581,7 +635,7 @@ export async function checkScheduledJobs(env, {
   // late. Hourly observations cannot cross an hour; daily tasks cannot cross
   // their Taiwan date. Preserve the original due instant in workflow inputs.
   const due = [...scheduledJobs(scheduledEpoch), ...(retryTwitch ? twitchRetry(scheduledEpoch) : []),
-    ...(retryCatchup ? catchupRetry(scheduledEpoch) : [])];
+    ...(retryCatchup ? catchupRetry(scheduledEpoch) : []), ...(retryPages ? pagesRetry(scheduledEpoch) : [])];
   if (!due.length) return [{ action: "skip", reason: "no_job_due" }];
   const enabled = enabledJobIds(env);
   let settings;
@@ -604,6 +658,7 @@ export async function checkScheduledJobs(env, {
           ...(retry ? { retry: true } : {}) };
       }
       const job = SCHEDULE_JOBS.find((item) => item.id === job_id);
+      if (job_id === "frontend_pages" && retry === true) return await checkPagesRecovery(job, settings, target_slot, fetchImpl, epoch);
       const result = await checkAdditionalJob(job, settings, target_slot, fetchImpl, epoch, retry === true);
       return retry ? { ...result, retry: true } : result;
     } catch (error) {
@@ -649,12 +704,45 @@ export async function probeSchedulerPermissions(env, { fetchImpl = fetch } = {})
   }));
 }
 
+// Every tick's decisions go to the SCHEDULER_LOG database (D1
+// radar-scheduler-log, 2026-12-04) for 30 days: each due job, what was decided
+// and why, and the run GitHub created. A missing run can then be told apart:
+// no row (the tick never ran), a row without a dispatch (its reason), or a
+// dispatch whose run GitHub never kept. Rows hold only these codes, slots and
+// run IDs, as the log lines do. Recording never changes a decision.
+const LOG_DAYS = 30;
+const DECISION_FIELDS = ["job_id", "target_slot", "action", "reason", "run_id", "retry"];
+
+export async function recordDecisions(db, { now, scheduledTime, results }) {
+  if (!db) return false;
+  const at = new Date(now).toISOString();
+  const scheduled = new Date(scheduledTime).toISOString();
+  const text = (value) => typeof value === "string" ? value : null;
+  const statements = [
+    db.prepare("CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, " +
+      "scheduled TEXT NOT NULL, job_id TEXT, target_slot TEXT, action TEXT NOT NULL, reason TEXT, run_id INTEGER, " +
+      "retry INTEGER NOT NULL DEFAULT 0, detail TEXT)"),
+    ...results.map((result) => {
+      const runId = Number(result.run_id);
+      const detail = Object.fromEntries(Object.entries(result).filter(([key]) => !DECISION_FIELDS.includes(key)));
+      return db.prepare("INSERT INTO decisions (at, scheduled, job_id, target_slot, action, reason, run_id, retry, detail) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(at, scheduled, text(result.job_id), text(result.target_slot),
+        text(result.action) ?? "unknown", text(result.reason), Number.isSafeInteger(runId) && runId > 0 ? runId : null,
+        result.retry === true ? 1 : 0, Object.keys(detail).length ? JSON.stringify(detail) : null);
+    }),
+    db.prepare("DELETE FROM decisions WHERE at < ?").bind(new Date(now - LOG_DAYS * 24 * HOUR_MS).toISOString()),
+  ];
+  await db.batch(statements);
+  return true;
+}
+
 export default {
   async scheduled(controller, env, _ctx) {
+    const now = Date.now();
+    const scheduledTime = controller?.scheduledTime ?? now;
     let results;
     try {
-      const now = Date.now();
-      results = await checkScheduledJobs(env, { now, scheduledTime: controller?.scheduledTime ?? now });
+      results = await checkScheduledJobs(env, { now, scheduledTime });
     } catch (error) {
       results = [{ action: "blocked", reason: safeReason(error) }];
     }
@@ -663,6 +751,11 @@ export default {
       const output = JSON.stringify({ component: "radar_scheduler", ...result });
       if (result.action === "blocked") console.error(output);
       else console.log(output);
+    }
+    try {
+      await recordDecisions(env.SCHEDULER_LOG, { now, scheduledTime, results });
+    } catch {
+      console.error(JSON.stringify({ component: "radar_scheduler", action: "record_failed" }));
     }
     if (results.some((result) => result.action === "blocked")) throw new Error("scheduler_job_blocked");
     return results;

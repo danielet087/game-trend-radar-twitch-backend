@@ -19,7 +19,7 @@ export default {
 };
 `;
 
-async function withRuntime(receiptStatus, callback) {
+async function withRuntime(receiptStatus, callback, dispatchAnswer = () => new Response(null, { status: 204 })) {
   const requests = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({
     modules: true,
@@ -38,7 +38,7 @@ async function withRuntime(receiptStatus, callback) {
         return Response.json({ total_count: 0, workflow_runs: [] });
       }
       if (url.hostname === 'api.github.com' && url.pathname === '/repos/danielet087/game-trend-radar-twitch-backend/actions/workflows/369223512/dispatches' && request.method === 'POST') {
-        return new Response(null, { status: 204 });
+        return dispatchAnswer();
       }
       // Do not delegate to global fetch: these tests must never contact GitHub.
       return new Response('unexpected fixture request', { status: 500 });
@@ -61,6 +61,7 @@ test('production helper dispatches through workerd after a missing receipt', asy
     assert.deepEqual(posts[0].body, {
       ref: 'main',
       inputs: { target_slot: '2026-09-30T02:00:00Z', trigger_source: 'cloudflare', force: 'false' },
+      return_run_details: true,
     });
   });
 });
@@ -73,4 +74,13 @@ test('production helper rejects a receipt redirect without following it or dispa
     assert.equal(new URL(requests[0].url).hostname, 'danielet087.github.io');
     assert.equal(requests[0].authorization, null);
   });
+});
+
+test('production helper records the run GitHub reports for a dispatch through workerd', async () => {
+  await withRuntime(404, async (runtime, requests) => {
+    const result = await (await runtime.dispatchFetch('http://fixture.local/check')).json();
+    assert.equal(result.action, 'dispatch');
+    assert.equal(result.run_id, 987654321);
+    assert.equal(requests.filter((request) => request.method === 'POST').length, 1);
+  }, () => Response.json({ workflow_run_id: 987654321, run_url: 'https://api.github.com/x', html_url: 'https://github.com/x' }));
 });

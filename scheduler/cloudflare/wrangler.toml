@@ -6,7 +6,7 @@ workers_dev = false
 preview_urls = false
 
 [triggers]
-crons = ["0,5,15,17,30 * * * *"]
+crons = ["0,5,15,17,30,45 * * * *"]
 
 [vars]
 GITHUB_OWNER = "danielet087"
@@ -16,6 +16,12 @@ GITHUB_BRANCH = "main"
 FRONTEND_REPO = "game-trend-radar"
 # All workflows accept the controller slot; the runtime token permits all four repositories.
 RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_frontend,credentials_backend,credentials_twitch,credentials_content,frontend_pages"
+
+# Every tick's decisions (due jobs, action, reason, the run GitHub created), kept 30 days.
+[[d1_databases]]
+binding = "SCHEDULER_LOG"
+database_name = "radar-scheduler-log"
+database_id = "e766cc31-5a8a-406f-afcb-63ae02459d24"
 
 # GITHUB_ACTIONS_TOKEN is a Cloudflare Secret, never a variable in this file.
 [observability]
