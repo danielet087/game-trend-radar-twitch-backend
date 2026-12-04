@@ -89,7 +89,7 @@ def test_two_steam_appids_and_twitch_membership_share_one_census_and_followers(t
     client = FakeClient([("games/top", page([])), ("games", page([game(1, "101")])),
                          ("streams", page([stream(1, 11, count) for count in counts]))])
     result = collect(tmp_path, client, catalog(steam_row("100"), steam_row("200")), initial_state(),
-                     include_filtered_audience=True, followers_cache_path=tmp_path / "followers.json")
+                     include_filtered_audience=True)
     assert len(result["tracked_games"]) == 1
     row = result["tracked_games"][0]
     assert row["viewer_count"] == sum(counts) and row["pagination_complete"] is True
@@ -273,7 +273,7 @@ def test_prelaunch_steam_game_is_counted_without_follower_lookups(tmp_path, monk
     client = FakeClient([("games/top", page([])), ("games", page([game(1, "101")])),
                          ("streams", page([stream(1, 11, 300)]))])
     result = collect(tmp_path, client, upcoming, initial_state() if twitch_member else None,
-                     include_filtered_audience=True, followers_cache_path=tmp_path / "followers.json")
+                     include_filtered_audience=True)
     row = result["tracked_games"][0]
     assert row["viewer_count"] == 300 and row["streamer_count"] == 1
     assert row["tracking"]["tracking_sources"]["steam:100"]["status_reason"] == "steam_pre_release"

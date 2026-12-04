@@ -49,7 +49,6 @@ def collect_observations(
         include_filtered_audience=not request.no_filtered_audience,
         include_chinese_discovery=True,
         include_chinese_collection=True,
-        followers_cache_path=request.followers_cache,
         followers_max_calls=request.followers_max_calls,
         followers_max_seconds=request.followers_max_seconds,
         followers_concurrency=request.followers_concurrency,

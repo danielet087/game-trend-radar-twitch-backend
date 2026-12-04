@@ -1,7 +1,6 @@
 """The database-only home of the high-churn Twitch views.
 
-Raw day files, 24-hour compact views, closing views and per-game series move
-out of the frontend's Git history into the storage source
+Raw day files, closing views and per-game series move out of the frontend's Git history into the storage source
 ``danielet087/game-trend-radar@twitch-views``, which is never projected to Git;
 the site deploy adds the files back. The flag file
 ``data/publication/twitch_views.json`` in the frontend source says which stage
@@ -16,7 +15,7 @@ applies, so every job follows the same switch:
   publication) and kept out of the frontend commit.
 
 Only ``scripts/move_twitch_views.py`` writes the flag, in the same frontend
-publication that removes the four directories, after checking that both copies
+publication that removes the view directories, after checking that both copies
 are identical. A stale writer that re-adds views to the frontend cannot remove
 the flag, and the next primary run drops what it added.
 
@@ -33,14 +32,15 @@ from radar_core.publication import snapshot_revision
 from radar_core.storage import primary
 from radar_core.storage.sql import StorageError
 
-from radar_backend.state.twitch_history_views import CLOSE_PATH, COMPACT_PATH, HISTORY_PATH
+from radar_backend.state.twitch_history_views import CLOSE_PATH, HISTORY_PATH
 from radar_backend.state.twitch_series import SERIES_PATH
 
 REPOSITORY = "danielet087/game-trend-radar"
 BRANCH = "twitch-views"
 FRONTEND_BRANCH = "main"
 SOURCE = f"{REPOSITORY}@{BRANCH}"
-PREFIXES = (HISTORY_PATH, COMPACT_PATH, CLOSE_PATH, SERIES_PATH)
+# The compact view left on 2026-12-04 (state/twitch_history_views.py).
+PREFIXES = (HISTORY_PATH, CLOSE_PATH, SERIES_PATH)
 FLAG = "data/publication/twitch_views.json"
 INDEX = SERIES_PATH + "index.json"
 MODES = ("mirror", "primary")

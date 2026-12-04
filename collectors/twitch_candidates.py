@@ -17,7 +17,7 @@ from typing import Any, Callable
 import requests
 from urllib3.util import Timeout
 from collectors.twitch_live import CollectionDeadlineExceeded, TwitchClient
-from collectors.twitch_audience import CACHE_PATH, FollowerResolver, attach_filtered_audience
+from collectors.twitch_audience import FollowerResolver, attach_filtered_audience
 from collectors.twitch_newness import (
     RELEASE_DATES_PATH,
     SOURCE_RULES,
@@ -169,7 +169,6 @@ def collect_candidates(
     include_filtered_audience: bool = False,
     include_chinese_discovery: bool = False,
     include_chinese_collection: bool = False,
-    followers_cache_path: str | Path = CACHE_PATH,
     followers_max_calls: int | None = None,
     followers_max_seconds: float | None = None,
     followers_concurrency: int = 1,
@@ -196,7 +195,6 @@ def collect_candidates(
         include_filtered_audience=include_filtered_audience,
         include_chinese_discovery=include_chinese_discovery,
         include_chinese_collection=include_chinese_collection,
-        followers_cache_path=followers_cache_path,
         followers_max_calls=followers_max_calls,
         followers_max_seconds=followers_max_seconds,
         followers_concurrency=followers_concurrency,

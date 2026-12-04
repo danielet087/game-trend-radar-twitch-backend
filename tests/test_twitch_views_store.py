@@ -87,6 +87,9 @@ def test_materialize_refuses_a_source_without_the_series_index(database, tmp_pat
 
 def test_sync_writes_differences_and_deletions_then_is_idempotent(database, tmp_path):
     root = tmp_path / "checkout"
+    (root / "data/twitch_history_close").mkdir(parents=True)
+    (root / "data/twitch_history_close/2026-09-28.json").write_bytes(b'{"games": {}}')
+    # A file under a former view directory is not a view (the compact view left on 2026-12-04).
     (root / "data/twitch_history_compact").mkdir(parents=True)
     (root / "data/twitch_history_compact/2026-09-28.json").write_bytes(b'{"games": {}}')
     (root / "data/twitch_series").mkdir(parents=True)
@@ -94,7 +97,7 @@ def test_sync_writes_differences_and_deletions_then_is_idempotent(database, tmp_
     (root / "data/twitch_live.json").write_bytes(b'{"not": "a view"}')
     first = views.sync(root, payload_revision="a" * 64)
     assert first["status"] == "written" and first["changed"] == 1 and first["deleted"] == 1
-    assert stored(database) == {"data/twitch_history_compact/2026-09-28.json": b'{"games": {}}',
+    assert stored(database) == {"data/twitch_history_close/2026-09-28.json": b'{"games": {}}',
                                 "data/twitch_series/index.json": SEED["data/twitch_series/index.json"]}
     assert views.sync(root, payload_revision="a" * 64)["status"] == "unchanged"
 

@@ -132,7 +132,6 @@ def collect_candidates(
     include_filtered_audience: bool,
     include_chinese_discovery: bool,
     include_chinese_collection: bool = False,
-    followers_cache_path: str | Path,
     followers_max_calls: int | None,
     followers_max_seconds: float | None,
     followers_concurrency: int = 1,
@@ -673,7 +672,6 @@ def collect_candidates(
     if include_filtered_audience:
         resolver = follower_resolver(
             client,
-            followers_cache_path,
             max_calls=followers_max_calls,
             max_seconds=followers_max_seconds,
             collection_deadline=deadline,

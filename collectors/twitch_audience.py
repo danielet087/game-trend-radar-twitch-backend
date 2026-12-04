@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import math
-from pathlib import Path
 from statistics import median
 import time
 from types import SimpleNamespace
@@ -24,7 +23,6 @@ from collectors.twitch_newness import parse_timestamp, timestamp
 
 LOGGER = logging.getLogger(__name__)
 RULE = _rules.RULE
-CACHE_PATH = Path(".cache/twitch_followers.json")
 MAX_AGE = _rules.MAX_AGE
 MIN_FOLLOWERS = _rules.MIN_FOLLOWERS
 MIN_VIEWERS = _rules.MIN_VIEWERS
@@ -52,7 +50,6 @@ class FollowerResolver(_application.FollowerResolver):
     def __init__(
         self,
         client: TwitchClient,
-        cache_path: str | Path = CACHE_PATH,
         *,
         max_calls: int | None = None,
         max_seconds: float | None = None,
@@ -65,7 +62,6 @@ class FollowerResolver(_application.FollowerResolver):
     ):
         super().__init__(
             client,
-            cache_path,
             max_calls=max_calls,
             max_seconds=max_seconds,
             collection_deadline=collection_deadline,
@@ -75,11 +71,10 @@ class FollowerResolver(_application.FollowerResolver):
             utcnow=utcnow or (lambda: datetime.now(timezone.utc)),
             monotonic=monotonic,
             sleep=sleep,
-            path_type=lambda value: Path(value),
-            # The cache is one database document; the path is not read. A busy
-            # database skips it: reading raises an OSError, saving returns False.
-            load_cache=lambda path: _cache.load(json_module=json),
-            save_cache=lambda path, rows: _cache.save(
+            # The cache is one database document. A busy database skips it:
+            # reading raises an OSError, saving returns False.
+            load_cache=lambda: _cache.load(json_module=json),
+            save_cache=lambda rows: _cache.save(
                 rows, json_module=json, warning=lambda *args: LOGGER.warning(*args)),
             fresh_record=lambda row, now: _fresh_record(row, now),
             timestamp=lambda value: timestamp(value),

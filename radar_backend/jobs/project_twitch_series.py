@@ -19,7 +19,7 @@ from radar_backend.jobs.publish_twitch import FRONTEND
 from radar_backend.adapters.twitch_http import TwitchClient
 from radar_backend.state import twitch_views_store as views_store
 from radar_backend.state.twitch_series import SERIES_PATH, project_series, cover_url, _write
-from radar_backend.state.twitch_history_views import VIEW_PATHS, project_history_views
+from radar_backend.state.twitch_history_views import CLOSE_PATH, project_history_views
 
 
 def restore_covers(frontend, lookup):
@@ -67,7 +67,7 @@ def main():
                   + " ".join(f"{key}={value}" for key, value in result.items()))
             return
         repository = DatabaseWorkspace(frontend, FRONTEND, disposable_workspace=True)
-        receipt = publish_with_retry(repository, project, paths=(SERIES_PATH, *VIEW_PATHS),
+        receipt = publish_with_retry(repository, project, paths=(SERIES_PATH, CLOSE_PATH),
             message="data: project compact Twitch game history", input_revision=revision,
             payload_revision=revision)
         print(f"Published Twitch history to the database at {receipt.published_revision}.")

@@ -184,8 +184,7 @@ def test_candidate_and_tracked_union_resolves_followers_once(tmp_path, monkeypat
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     client = FakeClient([("games/top", page([game(1, "101")])), ("streams", page([stream(1, 11, 8000)]))])
-    result = run(tmp_path, client, initial_state(), include_filtered_audience=True,
-                 followers_cache_path=tmp_path / "followers.json")
+    result = run(tmp_path, client, initial_state(), include_filtered_audience=True)
     assert looked_up == ["11"]
     assert result["candidate_games"][0] is result["tracked_games"][0]
     assert result["tracked_games"][0]["filtered_audience"]["median_viewer_count"] == 8000
