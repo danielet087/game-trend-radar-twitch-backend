@@ -36,6 +36,7 @@
 搶先體驗（Early Access）是一次上市，大家都能玩；正式上市可能隔一兩年，是另一次上市。Twitch 類別從有人開播就有資料，兩段都在同一個類別裡，所以每次上市各記一段：
 
 - **上市窗口**：每個確切的上市時間都記「上市前 14 天到上市後 30 天」。Steam 來源的上市時間是 Steam 上市日，加上 `data/store_facts.json` 的搶先體驗開始與正式上市時間（`early_access`，內容後端每天查四次 Steam）；Twitch 來源用 IGDB 的首次發售日，以及 IGDB 標成「Early Access」「Full Release」的確切日期。
+- **對上 Steam 的 Twitch 新作用 Steam 的上市時間**（2026-12-07 擁有者）：反查已對上唯一一個 Steam 頁（`twitch_steam_discovery.json` 的 `matched`）的遊戲，Twitch 來源改用 Steam 台灣商店的確切上市時間（`release_source: steam_taiwan_store`、`steam_appid`），跟 IGDB 不同時以 Steam 為準，IGDB 的留在 `igdb_release`。Steam 清單裡有的直接用清單的時間；還不在清單上、追蹤中或等上市的，一天查一次 Store Browse（台灣區，每輪最多 10 款，結果記在 `steam_release_check`）。Steam 只有月、季、年或「即將推出」時照舊用 IGDB；原本用 Steam、後來 Steam 沒了確切日期就換回 IGDB。窗口都過的遊戲不查。
 - **IGDB 的粗略日期不算上市日**：IGDB 把「2027 年」存成 2027-12-31、把季度存成季底。查詢時一起讀 `release_dates` 的日期格式與狀態，`release_precision` 不是 `day` 的首次發售日不開上市窗口，也不當成網站的上市參考日。
 - **達門檻的時段**：Twitch 達 7,000 人、而且不在 Twitch 來源的上市窗口內時（上市前的試玩或封測、等正式上市的搶先體驗遊戲、沒有確切日期的遊戲），從最後一次達標起再記 30 天（`hit_started_at`、`hit_until`）。上市窗口內的達標不延長窗口；上市窗口都過了、也沒有下一次上市的一般遊戲，達標也不再延長。
 - **兩次上市中間不記**：窗口都過了，但還有下一次上市（搶先體驗等正式上市、已知但還沒到的上市日、日期不明），狀態是 `expired`，原因為 `awaiting_full_release` 或 `awaiting_launch`，已知下一個窗口時記 `resumes_at`。這些遊戲出現在熱門目錄時會照常量測，達 7,000 人就恢復記錄，不需要新作證據；每輪也重查它們的 IGDB 日期，查到確切上市日就在上市前 14 天自動恢復。

@@ -25,6 +25,10 @@ HIT_DAYS = 30
 AWAITING_REASONS = {"awaiting_full_release", "awaiting_launch", "steam_not_released"}
 TIME_FIELDS = ("first_seen_at", "last_seen_at", "updated_at", "release_at", "expires_at",
                "resumes_at", "hit_started_at", "hit_until")
+# A Twitch game matched to one Steam page is timed by Steam's exact Taiwan-store
+# release (2026-12-07 owner); IGDB's release is kept beside it to fall back on.
+STEAM_RELEASE_SOURCE = "steam_taiwan_store"
+RELEASE_FIELDS = ("release_at", "release_source", "release_precision", "launches")
 
 
 def _moment(value, parse_timestamp_fn=None):
@@ -353,29 +357,33 @@ def reconcile_tracking_entry(
     timedelta_type = timedelta if timedelta_type is None else timedelta_type
     sources = sources_fn(entry)
     twitch = sources.get("twitch_new")
+    # While Steam's release governs, an observed IGDB release only refreshes the kept copy.
+    target = (twitch.setdefault("igdb_release", {})
+              if twitch is not None and release_at
+              and twitch.get("release_source") == STEAM_RELEASE_SOURCE else twitch)
     if (
-        twitch is not None
+        target is not None
         and release_at
         and (
             not (
-                twitch.get("release_at")
-                and twitch.get("release_source") == "igdb_first_release_date"
+                target.get("release_at")
+                and target.get("release_source") == "igdb_first_release_date"
                 and (release_source == "twitch_original_release_date")
             )
         )
     ):
-        twitch.update(
+        target.update(
             release_at=timestamp_fn(parse_timestamp_fn(release_at)),
             release_source=release_source,
-            updated_at=timestamp_fn(now),
         )
+        twitch["updated_at"] = timestamp_fn(now)
         if release_source == "igdb_first_release_date":
             if release_precision is not None:
-                twitch["release_precision"] = release_precision
+                target["release_precision"] = release_precision
             if launches is not None:
-                twitch["launches"] = deepcopy_fn(launches)
+                target["launches"] = deepcopy_fn(launches)
         else:
-            twitch["release_precision"] = "day"
+            target["release_precision"] = "day"
     permanently_excluded = entry["game_id"] in non_game_ids or entry.get("status") == "excluded"
     windows = launch_windows(entry, sources_fn=sources_fn, parse_timestamp_fn=parse_timestamp_fn,
                              timedelta_type=timedelta_type, tracking_days=tracking_days,
@@ -493,6 +501,82 @@ def reconcile_tracking_entry(
         if resumes:
             entry["resumes_at"] = min(resumes, key=parse_timestamp_fn)
     return entry
+
+
+def apply_steam_release(
+    entry: dict,
+    steam: dict | None,
+    now: datetime,
+    *,
+    non_game_ids=(),
+    deepcopy_fn=None,
+    timestamp_fn=None,
+    parse_timestamp_fn=None,
+    sources_fn=None,
+    reconcile_tracking_entry_fn=None,
+) -> bool:
+    """Time Twitch's new-game source by Steam's exact release, or give IGDB's back.
+
+    ``steam`` names the one matched Steam page and its exact release instant;
+    None means Steam has no exact date now, so a Steam-timed source returns to
+    the IGDB release kept beside it. Returns whether the source changed.
+    """
+    deepcopy_fn = deepcopy if deepcopy_fn is None else deepcopy_fn
+    timestamp_fn = timestamp if timestamp_fn is None else timestamp_fn
+    parse_timestamp_fn = parse_timestamp if parse_timestamp_fn is None else parse_timestamp_fn
+    sources_fn = _sources if sources_fn is None else sources_fn
+    reconcile_tracking_entry_fn = (
+        reconcile_tracking_entry if reconcile_tracking_entry_fn is None else reconcile_tracking_entry_fn
+    )
+    twitch = sources_fn(entry).get("twitch_new")
+    if twitch is None:
+        return False
+    timed = twitch.get("release_source") == STEAM_RELEASE_SOURCE
+    if steam is not None:
+        release = timestamp_fn(parse_timestamp_fn(steam["release_at"]))
+        if timed and twitch.get("release_at") == release and twitch.get("steam_appid") == steam["steam_appid"]:
+            return False
+        if not timed:
+            twitch["igdb_release"] = {key: deepcopy_fn(twitch[key]) for key in RELEASE_FIELDS if key in twitch}
+        twitch.update(release_at=release, release_source=STEAM_RELEASE_SOURCE, release_precision="day",
+                      launches={"early_access_at": None, "full_release_at": None},
+                      steam_appid=steam["steam_appid"])
+    elif timed:
+        kept = twitch.pop("igdb_release", None) or {}
+        for key in (*RELEASE_FIELDS, "steam_appid"):
+            twitch.pop(key, None)
+        twitch.update({key: deepcopy_fn(kept[key]) for key in RELEASE_FIELDS if key in kept})
+    else:
+        return False
+    twitch["updated_at"] = timestamp_fn(now)
+    reconcile_tracking_entry_fn(entry, now, non_game_ids=non_game_ids)
+    return True
+
+
+def store_browse_release(payload: object, appid: str, now: datetime, *, timestamp_fn=None):
+    """Steam's exact Taiwan-store release instant from Store Browse, else None.
+
+    Exact means a full announced date, or an actual release (Store Browse
+    leaves out the coming-soon flag and the display label once a game is out).
+    """
+    timestamp_fn = timestamp if timestamp_fn is None else timestamp_fn
+    items = (((payload or {}).get("response") or {}).get("store_items") or []
+             if isinstance(payload, dict) else [])
+    item = next((x for x in items if isinstance(x, dict) and str(x.get("appid")) == str(appid)), None)
+    if item is None or item.get("success") not in (1, True) or item.get("visible") is False:
+        return None
+    release = item.get("release") if isinstance(item.get("release"), dict) else {}
+    stamp = release.get("steam_release_date")
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, str)):
+        return None
+    try:
+        instant = datetime.fromtimestamp(int(stamp), now.tzinfo)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    label = release.get("coming_soon_display")
+    released = (label is None and release.get("is_coming_soon") is not True
+                and item.get("is_coming_soon") is not True and instant <= now)
+    return timestamp_fn(instant) if label == "date_full" or released else None
 
 
 def awaiting_launch(entry: dict | None) -> bool:

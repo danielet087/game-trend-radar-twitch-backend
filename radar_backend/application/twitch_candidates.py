@@ -167,6 +167,7 @@ def collect_candidates(
     discovery_callback,
     incomplete_error,
     not_collected_ids=None,
+    steam_release_callback=None,
 ) -> dict[str, Any]:
     collection_started = monotonic()
     if not math_module.isfinite(max_collection_seconds) or max_collection_seconds <= 0:
@@ -221,6 +222,14 @@ def collect_candidates(
             ),
             "mapping_report": mappings.get("report"),
         }
+    # A game Twitch matched to one Steam page is timed by Steam's exact release
+    # before this hour's observations are enrolled (2026-12-07 owner).
+    steam_release_report = None
+    if steam_release_callback is not None and steam_discovery_state is not None:
+        steam_release_report = steam_release_callback()(
+            tracking, steam_discovery_state, catalog if steam_catalog is not None else [], clock,
+            deadline=deadline, monotonic=monotonic, non_game_ids=non_game_ids,
+        )
     candidates_by_id, excluded_by_id = ({}, {})
     retained_by_id = {}
     channels_by_game: dict[str, list[dict]] = {}
@@ -815,6 +824,7 @@ def collect_candidates(
         "tracking_state": tracking,
         "steam_mapping_state": mappings,
         "steam_catalog_summary": steam_summary,
+        **({"steam_release_summary": steam_release_report} if steam_release_report is not None else {}),
         **(
             (
                 {
