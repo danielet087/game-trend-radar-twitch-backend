@@ -145,6 +145,12 @@ def _discovery_callback():
     return refresh_discoveries
 
 
+def _steam_release_callback():
+    from radar_backend.adapters.twitch_steam_release import apply_steam_release_dates
+
+    return apply_steam_release_dates
+
+
 def collect_candidates(
     *,
     client_id: str,
@@ -223,4 +229,5 @@ def collect_candidates(
         parse_timestamp=parse_timestamp,
         discovery_callback=_discovery_callback,
         incomplete_error=IncompleteCollection,
+        steam_release_callback=_steam_release_callback,
     )
