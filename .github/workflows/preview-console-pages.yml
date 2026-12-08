@@ -52,6 +52,42 @@ jobs:
         run: python -m nintendo_backend.collect --output-dir output --existing input/nintendo_master.json
       - name: Exclusivity evidence (output files only)
         run: python -m nintendo_backend.exclusivity --output-dir output
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar
+          ref: main
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Check the site reads the new rows
+        working-directory: site
+        run: |
+          python - <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from scripts.build_radar_insights import accepted_nintendo
+          catalog = json.load(open("../nintendo/output/nintendo_upcoming.json", encoding="utf-8"))
+          try:
+              _, rows = accepted_nintendo(catalog, datetime.now(timezone.utc))
+              print("PREVIEW SITE_INSIGHTS " + json.dumps({"accepted": len(rows)}))
+          except Exception as error:
+              print("PREVIEW SITE_INSIGHTS " + json.dumps({"error": str(error)}))
+          PY
+          cat > /tmp/site_check.mjs <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { pathToFileURL } from 'node:url';
+          const [site, catalogPath] = process.argv.slice(2);
+          const { consoleData } = await import(pathToFileURL(`${site}/src/data/native.mjs`).href);
+          const payload = JSON.parse(readFileSync(catalogPath, 'utf8'));
+          const { games, pages } = consoleData(payload);
+          const shown = new Set(games.map(game => `igdb:${game.igdbId}`));
+          const skipped = payload.games.filter(row => !shown.has(row.id)).map(row => ({ id: row.id, name: row.display_name || row.name_en, basis: row.popularity_basis, releases: row.releases.length }));
+          console.log('PREVIEW SITE_LIST ' + JSON.stringify({ listed: payload.games.length, shown: games.length, skipped, pages: pages.length,
+            page_ids: pages.map(page => page.igdbId), undated_rows: (payload.undated_games || []).length }));
+          JS
+          node /tmp/site_check.mjs "$GITHUB_WORKSPACE/site" ../nintendo/output/nintendo_upcoming.json
       - name: Compare with the stored ledger
         env:
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
@@ -182,7 +218,7 @@ jobs:
               emit("STATUS_" + field.upper(), value)
 
           client = IGDBClient(os.environ["TWITCH_CLIENT_ID"], os.environ["TWITCH_CLIENT_SECRET"])
-          for title in ("Majogami", "Temtem: Swarm"):
+          for title in ("Majogami",):
               rows = client.query("games", f'search "{title}"; fields id,name,hypes,platforms,release_dates.platform,'
                                            f'release_dates.human,release_dates.category,release_dates.region; limit 5;')
               emit("IGDB_SEARCH", {"title": title, "found": [
