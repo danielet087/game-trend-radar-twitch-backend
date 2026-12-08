@@ -59,6 +59,8 @@ Helix 暫缺 IGDB ID 時，反向查詢可改用 IGDB 官方 Twitch 外部來源
 
 沒有 IGDB Steam 連結只表示待確認，每 24 小時補查；API 故障保留已確認資料，不能宣稱遊戲沒有 Steam 版本。逆向佇列與逐時資料一起發布，入列證據與首次發現時間保留。Steam 收錄狀態以主後端匯入結果及前端實際發布為準，找到 AppID 不表示内容已補齊。
 
+Twitch 才收錄、網站沒有 Steam 頁的遊戲，簡易遊戲頁的 IGDB 資料（`data/twitch_profiles.json`，每輪收集後重查）另記 IGDB 列的所有 Steam 商品（`steam_appids`，2026-12-08 起；之前抓的沒有這欄＝不知道，不是沒有）。官網與商店連結每種商店只留一個，看不出 IGDB 列了幾個 Steam 頁，所以另外記。只列一個的，內容後端拿去核對是不是同一款（名稱、成人內容、類型是遊戲），通過的做成 Steam 版遊戲頁（擁有者的「34 款」）。
+
 從 Steam AppID 查 IGDB `external_games` 的 Steam 外部 ID，再以 IGDB game ID 批次查 Helix `Get Games`，得到 Twitch 類別 ID。Steam 外部來源 ID 由 `external_game_sources` 查詢，不沿用已棄用的 `category` 寫法。匹配成功的 ID 快取；未找到或多個候選分別保存待配對狀態，按重試期限補查，不將名稱相似當作確認配對。
 
 `data/twitch_steam_mapping.json` 保存 ID 對照、配對依據與 Steam 補充資訊。名稱、TAG、關注度、Steam 商店連結及上市資訊可補充至 Twitch 觀測；圖片始終使用 Twitch `box_art_url`。尚未找到 Twitch 類別的 Steam 遊戲保持待配對，未量測人數為空值。Twitch 類別數據涵蓋該類別的直播，不表示每位主播使用 Steam 版；對應也不代表已確認官方「全新」標記。

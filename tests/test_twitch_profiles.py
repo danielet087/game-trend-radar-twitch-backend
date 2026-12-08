@@ -127,7 +127,33 @@ def test_dates_follow_igdb_precision_and_only_https_sites_count():
     assert profile["first_release_date"] is None
     assert profile["websites"] == [{"kind": "steam", "url": "https://store.steampowered.com/app/1/"},
                                    {"kind": "nintendo", "url": "https://www.nintendo.com/us/store/products/x/"}]
+    # The links keep one Steam page; the products IGDB lists are all kept.
+    assert profile["steam_appids"] == [1, 2]
     assert valid_profile("5", profile)
+
+
+def test_profile_lists_every_steam_product_igdb_names():
+    def appids(*urls):
+        return build_profile({"id": 7, "name": "G", "websites": [{"url": url} for url in urls]}, "7", CHECKED)["steam_appids"]
+    assert appids() == [] and build_profile(deepcopy(AZUR), "950735571", CHECKED)["steam_appids"] == []
+    # Regional or titled links to one product are one product; an http link still names it.
+    assert appids("https://store.steampowered.com/app/3669200/Guildrun/", "http://store.steampowered.com/app/3669200",
+                  "https://store.steampowered.com/app/3669200/?l=tchinese") == [3669200]
+    assert appids("https://store.steampowered.com/app/20/", "https://store.steampowered.com/app/3/Demo/") == [3, 20]
+    # Community hubs, bundles and other hosts are not Store products.
+    assert appids("https://steamcommunity.com/app/5/", "https://store.steampowered.com/bundle/6/",
+                  "https://store.steampowered.com.evil.example/app/7/", "https://example.com/?u=store.steampowered.com/app/8") == []
+
+
+def test_profiles_fetched_before_steam_products_stay_valid():
+    profile = build_profile(deepcopy(AZUR), "950735571", CHECKED)
+    older = {key: value for key, value in profile.items() if key != "steam_appids"}
+    assert valid_profile("950735571", older)
+    for appids in ([2, 1], [1, 1], [0], ["1"], "1", [True], list(range(1, 40))):
+        assert not valid_profile("950735571", {**profile, "steam_appids": appids})
+    assert not valid_profile("950735571", {**profile, "other": 1})
+    state = normalize_profiles_state({"schema_version": 1, "updated_at": CHECKED, "games": {"950735571": older}})
+    assert state["games"] == {"950735571": older}
 
 
 def test_merge_keeps_unchanged_profiles_and_never_rolls_back():
