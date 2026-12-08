@@ -67,6 +67,13 @@ PROFILE_KEYS = frozenset({
     "cover_image_id", "art_image_id", "platforms", "first_release_date", "releases", "genres",
     "themes", "developers", "publishers", "websites", "content_withheld", "updated_at",
 })
+# Every Steam product IGDB lists for the game (2026-12-08, the owner's 34 games:
+# a game whose IGDB lists exactly one gets that Steam version's page, content
+# backend). websites keeps one link per store, so it cannot tell. A profile
+# fetched before this field has none: absent means not known, never "none".
+OPTIONAL_KEYS = frozenset({"steam_appids"})
+STEAM_LIMIT = 32
+STEAM_APP = re.compile(r"(?:https?:)?//store\.steampowered\.com/app/([1-9][0-9]{0,9})(?:[/?#].*)?", re.IGNORECASE)
 
 
 def _moment(value):
@@ -155,6 +162,17 @@ def _websites(rows):
         seen.add(item["kind"])
         result.append(item)
     return result[:LIST_LIMIT]
+
+
+def steam_appids(rows):
+    """The distinct Steam products IGDB's websites name, smallest first."""
+    found = set()
+    for row in rows if isinstance(rows, list) else []:
+        url = row.get("url") if isinstance(row, dict) else None
+        match = STEAM_APP.fullmatch(url.strip()) if isinstance(url, str) and len(url) <= 500 else None
+        if match:
+            found.add(int(match[1]))
+    return sorted(found)[:STEAM_LIMIT]
 
 
 def _chinese(value):
@@ -335,6 +353,7 @@ def build_profile(row, twitch_id, checked_at):
         "developers": _companies(row, "developer"),
         "publishers": _companies(row, "publisher"),
         "websites": _websites(row.get("websites")),
+        "steam_appids": steam_appids(row.get("websites")),
         "content_withheld": withheld,
         "updated_at": checked_at,
     }
@@ -353,7 +372,7 @@ def _optional(value, kind, size=None):
 def valid_profile(twitch_id, profile):
     """Strict types, so the site can render a profile without guessing."""
     if (not isinstance(twitch_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", twitch_id)
-            or not isinstance(profile, dict) or set(profile) != PROFILE_KEYS
+            or not isinstance(profile, dict) or not PROFILE_KEYS <= set(profile) <= PROFILE_KEYS | OPTIONAL_KEYS
             or profile["twitch_game_id"] != twitch_id
             or type(profile["igdb_id"]) is not int or profile["igdb_id"] <= 0
             or not isinstance(profile["name"], str) or not 0 < len(profile["name"]) <= NAME_LIMIT
@@ -389,6 +408,10 @@ def valid_profile(twitch_id, profile):
                    or item["date"] is not None and not (isinstance(item["date"], str) and _DAY.fullmatch(item["date"]))
                    or any(not _optional(item[key], str, 40) for key in ("human", "region", "status"))
                    for item in releases)):
+        return False
+    appids = profile.get("steam_appids", [])
+    if (not isinstance(appids, list) or len(appids) > STEAM_LIMIT or appids != sorted(set(appids))
+            or any(type(appid) is not int or not 0 < appid < 10 ** 10 for appid in appids)):
         return False
     websites = profile["websites"]
     return (isinstance(websites, list) and len(websites) <= LIST_LIMIT
