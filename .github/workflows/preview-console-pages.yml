@@ -1,8 +1,9 @@
-name: Preview the 34 Twitch games and 8 requested console games (read-only)
+name: Preview the 34 Twitch games' Steam pages (read-only)
 
-# A one-off check before the 34-game work: what the requested console games
-# look like once listed, and what the site's data holds for the 34 Twitch games.
-# Nothing is published or written back; this branch is deleted after.
+# A one-off check before merging the 34-game work: Twitch profiles with every
+# Steam product IGDB names, the content backend's Steam check of those products,
+# and how the site's branch code reads the result. Every write stays on this
+# runner; nothing is published or written back. This branch is deleted after.
 on:
   push:
     branches: ['preview/console-pages']
@@ -17,10 +18,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: nintendo
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,52 +26,38 @@ jobs:
           ref: requested-listed
           path: nintendo
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar-twitch-backend
+          ref: twitch-profile-steam-pages
+          path: twitch
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar-content-backend
+          ref: twitch-steam-references
+          path: content
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar
+          ref: twitch-steam-pages
+          path: site-code
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: nintendo/requirements*.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
       - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
-      - name: Load the stored ledger (read only)
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Collect with the requested games listed (no publication)
-        env:
-          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
-        run: python -m nintendo_backend.collect --output-dir output --existing input/nintendo_master.json
-      - name: Read the site's published data (read only)
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
-          python - <<'PY'
-          import json
-          from radar_core.storage.workspace import hydrate_directory
-          head = hydrate_directory("site", "danielet087/game-trend-radar")
-          print("PREVIEW HYDRATED " + json.dumps({key: head.get(key) for key in ("revision", "generation")}))
-          PY
-      - name: Print the rows
-        env:
-          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
-        run: |
-          python - <<'PY'
-          import json, os
-          from pathlib import Path
-          from nintendo_backend.popularity import REQUESTED_GAMES
-          from nintendo_backend.igdb import IGDBClient
-
-          def load(path):
-              return json.loads(Path(path).read_text(encoding="utf-8"))
-
-          def emit(tag, value):
-              print(f"PREVIEW {tag} " + json.dumps(value, ensure_ascii=False, sort_keys=True))
-
-          GAMES = {  # twitch id: (igdb id, Steam AppID, name) from the 34-game ticket
+          python -m pip install --disable-pip-version-check -r nintendo/requirements-dev.txt \
+            -r twitch/requirements-dev.txt -r content/content_backend/requirements.txt
+          mkdir -p work
+          cat > work/games.py <<'PY'
+          # twitch id: (IGDB id, Steam AppID, name) from the 34-game ticket, and Exterminauts
+          GAMES = {
               "78263284": (431380, 5049560, "Alone at School: Christmas"), "1179442652": (346968, 2275860, "Bakudo"),
               "921298138": (404342, 4656000, "Bombanana!"), "1011911760": (417776, 5000170, "Bore"),
               "71581338": (368174, 3758950, "Death at Fleming Manor"), "232730099": (404908, 4542740, "Dinghai: The Ocean Pillar"),
@@ -93,57 +77,174 @@ jobs:
               "1329659566": (216810, 1211600, "Zed Zone"), "444923728": (425594, 5185890, "Zombies Aren't Real"),
               "791047566": (414975, 4039200, "Exterminauts"),
           }
-          BULKY = {"summary", "storyline", "description", "short_description", "short_description_en", "media",
-                   "screenshots", "videos", "artworks", "description_zh_tw", "description_en", "platform_descriptions"}
-
-          def trim(row):
-              return {key: value for key, value in row.items() if key not in BULKY}
-
-          catalog = load("output/nintendo_upcoming.json")
-          rows = {row["id"]: (row, "games") for row in catalog["games"]}
-          rows.update({row["id"]: (row, "undated_games") for row in catalog.get("undated_games", [])})
-          for id_, title in sorted(REQUESTED_GAMES.items()):
-              found = rows.get("igdb:" + str(id_))
-              emit("REQUESTED_ROW", {"id": id_, "title": title, "where": found[1], "row": trim(found[0])} if found
-                   else {"id": id_, "title": title, "missing": True})
-          status = load("output/nintendo_refresh_status.json")
-          summary = status.get("store_page_candidates") or {}
-          emit("REQUESTED_RECEIPT", summary.get("requested"))
-
-          site = Path("site/data")
-          profiles = load(site / "twitch_profiles.json").get("games", {}) if (site / "twitch_profiles.json").is_file() else {}
-          index = load(site / "twitch_series/index.json").get("games", {}) if (site / "twitch_series/index.json").is_file() else {}
-          references = load(site / "steam_references.json") if (site / "steam_references.json").is_file() else {}
-          reference_status = load(site / "steam_reference_status.json") if (site / "steam_reference_status.json").is_file() else {}
-          live = load(site / "nintendo_upcoming.json") if (site / "nintendo_upcoming.json").is_file() else {}
-          live_ids = {row.get("id") for row in live.get("games", []) + live.get("undated_games", [])}
-          emit("SITE_FILES", {"profiles": len(profiles), "index": len(index),
-                              "references": len(references.get("games", [])), "reference_appids": [row["appid"] for row in references.get("games", [])],
-                              "reference_status": {key: value for key, value in reference_status.items() if key != "checkpoints"},
-                              "steam_games": len(list((site / "games").glob("*.json")))})
-          profiles_with_steam = sum(1 for profile in profiles.values()
-                                    if any(site_.get("kind") == "steam" for site_ in profile.get("websites") or []))
-          emit("PROFILE_COUNTS", {"profiles": len(profiles), "with_steam_link": profiles_with_steam})
-          for twitch_id, (igdb_id, appid, name) in GAMES.items():
-              profile, entry = profiles.get(twitch_id), index.get(twitch_id)
-              emit("TWITCH_GAME", {
-                  "twitch": twitch_id, "name": name, "igdb": igdb_id, "appid": appid,
-                  "in_catalog": (site / "games" / f"{appid}.json").is_file(),
-                  "console_live": "igdb:" + str(igdb_id) in live_ids,
-                  "profile": None if profile is None else {key: profile.get(key) for key in
-                                                           ("igdb_id", "name", "name_zh_tw", "websites", "platforms", "releases",
-                                                            "content_withheld", "updated_at")},
-                  "index": None if entry is None else {key: entry.get(key) for key in
-                                                       ("name", "display_name", "aliases", "steam_appids", "tracking_status",
-                                                        "admission_sources", "release_reference", "peak_viewer_count")}})
-
-          client = IGDBClient(os.environ["TWITCH_CLIENT_ID"], os.environ["TWITCH_CLIENT_SECRET"])
-          ids = sorted({value[0] for value in GAMES.values()})
-          found = client.query("games", f"fields id,name,websites.url,game_type.type,parent_game,version_parent; "
-                                        f"where id = ({','.join(map(str, ids))}); limit 100;")
-          for row in sorted(found or [], key=lambda item: item["id"]):
-              urls = [site_.get("url") for site_ in row.get("websites") or [] if isinstance(site_, dict)]
-              emit("IGDB_WEBSITES", {"id": row["id"], "name": row.get("name"), "type": (row.get("game_type") or {}).get("type"),
-                                     "parent": row.get("parent_game"), "version_parent": row.get("version_parent"),
-                                     "steam": [url for url in urls if "steampowered" in (url or "")]})
           PY
+      - name: Console catalog with the requested games listed (read only)
+        working-directory: nintendo
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+        run: |
+          python -m scripts.load_state --output input/nintendo_master.json
+          python -m nintendo_backend.collect --output-dir output --existing input/nintendo_master.json
+      - name: Site data (read only)
+        working-directory: nintendo
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from radar_core.storage.workspace import hydrate_directory
+          head = hydrate_directory(os.path.join(os.environ["GITHUB_WORKSPACE"], "site"), "danielet087/game-trend-radar")
+          print("PREVIEW HYDRATED " + json.dumps({key: head.get(key) for key in ("revision", "generation")}))
+          PY
+      - name: Twitch profiles with every Steam product (read only)
+        working-directory: twitch
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+        run: |
+          python -m scripts.load_twitch_tracking --output ../work/tracking.json --steam-output ../work/steam_catalog.json \
+            --mapping-output ../work/mapping.json --discovery-output ../work/discovery.json
+          python - <<'PY'
+          import json, os, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from radar_backend.adapters.steam_twitch_mapping import normalize_steam_catalog
+          from radar_backend.adapters.twitch_profiles import fetch_twitch_profiles
+          from radar_backend.domain.collection import TwitchCredentials
+          from radar_backend.domain.twitch_profiles import merge_profiles_state, profile_targets
+
+          def load(path):
+              return json.loads(Path(path).read_text(encoding="utf-8"))
+
+          def emit(tag, value):
+              print(f"PREVIEW {tag} " + json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+          sys.path.insert(0, os.path.join(os.environ["GITHUB_WORKSPACE"], "work"))
+          from games import GAMES
+          now = datetime.now(timezone.utc)
+          tracking, catalog = load("../work/tracking.json"), load("../work/steam_catalog.json")
+          normalize_steam_catalog(catalog, now)
+          targets = profile_targets(tracking, catalog, now)
+          entries = tracking.get("games") or {}
+          emit("NOT_TARGETS", [{"twitch": twitch_id, "name": value[2], "status": (entries.get(twitch_id) or {}).get("status"),
+                                 "last_seen_at": (entries.get(twitch_id) or {}).get("last_seen_at")}
+                                for twitch_id, value in GAMES.items() if twitch_id not in targets])
+          state = fetch_twitch_profiles({"generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "tracking_state": tracking},
+                                        catalog, TwitchCredentials(os.environ["TWITCH_CLIENT_ID"],
+                                                                   os.environ["TWITCH_CLIENT_SECRET"]), time_limit=180)
+          path = Path(os.environ["GITHUB_WORKSPACE"]) / "site/data/twitch_profiles.json"
+          existing = load(path) if path.is_file() else None
+          merged = merge_profiles_state(existing, state, tracking) if state else existing
+          path.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+          games = merged["games"]
+          emit("PROFILES", {"targets": len(targets), "fetched": len((state or {}).get("games", {})),
+                            "published": len(games), "with_steam_appids": sum("steam_appids" in row for row in games.values())})
+          PY
+      - name: The 34 Twitch games (read only)
+        run: |
+          python - <<'PY'
+          import json, sys
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          sys.path.insert(0, "work")
+          from games import GAMES
+
+          def emit(tag, value):
+              print(f"PREVIEW {tag} " + json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+          tracking = json.loads(Path("work/tracking.json").read_text(encoding="utf-8")).get("games") or {}
+          profiles = json.loads(Path("site/data/twitch_profiles.json").read_text(encoding="utf-8")).get("games") or {}
+          for twitch_id, (igdb_id, appid, name) in GAMES.items():
+              entry, profile = tracking.get(twitch_id) or {}, profiles.get(twitch_id) or {}
+              emit("TWITCH_PROFILE", {"twitch": twitch_id, "name": name, "appid": appid,
+                                      "status": entry.get("status"), "last_seen_at": entry.get("last_seen_at"),
+                                      "profile_igdb": profile.get("igdb_id"), "profile_name": profile.get("name"),
+                                      "steam_appids": profile.get("steam_appids"), "withheld": profile.get("content_withheld"),
+                                      "updated_at": profile.get("updated_at")})
+          PY
+      - name: Steam check of the Twitch games' Steam products (no publication)
+        run: |
+          cp nintendo/output/nintendo_upcoming.json site/data/nintendo_upcoming.json
+          PYTHONPATH=content/content_backend python -u content/content_backend/refresh_references.py \
+            --data-dir site/data --max-games 150 --max-seconds 1200 > work/refresh.json
+          python - <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "work")
+          from games import GAMES
+
+          def emit(tag, value):
+              print(f"PREVIEW {tag} " + json.dumps(value, ensure_ascii=False, sort_keys=True))
+
+          report = json.loads(Path("work/refresh.json").read_text(encoding="utf-8").strip().splitlines()[-1])
+          emit("REFRESH", {key: value for key, value in report.items() if key != "checked"})
+          status = json.loads(Path("site/data/steam_reference_status.json").read_text(encoding="utf-8"))
+          references = json.loads(Path("site/data/steam_references.json").read_text(encoding="utf-8"))
+          records = {row["appid"]: row for row in references["games"]}
+          checked = {row["appid"]: row for row in report.get("checked") or []}
+          for twitch_id, (igdb_id, appid, name) in GAMES.items():
+              record = records.get(appid) or {}
+              reference = record.get("reference") or {}
+              emit("STEAM_CHECK", {"twitch": twitch_id, "name": name, "appid": appid,
+                                   "checked": checked.get(appid), "checkpoint": (status.get("checkpoints") or {}).get(str(appid)),
+                                   "record": {"name": record.get("name"), "display_name": record.get("display_name"),
+                                              "release_start": record.get("release_start"), "igdb_ids": reference.get("igdb_ids"),
+                                              "console_titles": reference.get("console_titles"),
+                                              "twitch_game_ids": reference.get("twitch_game_ids"),
+                                              "title_match": reference.get("title_match")} if record else None})
+          emit("OTHER_CHECKED", [row for appid, row in checked.items()
+                                 if appid not in {value[1] for value in GAMES.values()} and row["outcome"] != "accepted"])
+          PY
+      - name: The site's branch code reads the result
+        working-directory: site-code
+        run: |
+          python - <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          from scripts.build_radar_insights import accepted_nintendo
+          catalog = json.load(open("../site/data/nintendo_upcoming.json", encoding="utf-8"))
+          requested = {"igdb:346968", "igdb:404342", "igdb:371097", "igdb:369448", "igdb:415005", "igdb:399887",
+                       "igdb:398388", "igdb:414975"}
+          try:
+              _, rows = accepted_nintendo(catalog, datetime.now(timezone.utc))
+              print("PREVIEW SITE_INSIGHTS " + json.dumps({"accepted": len(rows),
+                    "requested": {key: row for key, row in rows.items() if key in requested}}, ensure_ascii=False))
+          except Exception as error:
+              print("PREVIEW SITE_INSIGHTS " + json.dumps({"error": str(error)}))
+          PY
+          cat > /tmp/site_check.mjs <<'JS'
+          import { readFileSync, existsSync } from 'node:fs';
+          import { pathToFileURL } from 'node:url';
+          const [code, data, gamesFile] = process.argv.slice(2);
+          const { RadarData: D } = await import(pathToFileURL(`${code}/src/domain/index.mjs`).href);
+          const read = name => existsSync(`${data}/${name}`) ? JSON.parse(readFileSync(`${data}/${name}`, 'utf8')) : null;
+          const catalog = read('catalog.json'), preview = read('steam_preview.json'), nintendo = read('nintendo_upcoming.json');
+          const references = read('steam_references.json'), followers = read('followers.json');
+          const result = D.datasets(catalog, preview, nintendo, references, followers);
+          const pages = D.twitchReferencePages(references);
+          const games = JSON.parse(readFileSync(gamesFile, 'utf8'));
+          const brief = row => {
+            const page = D.withPageVersions(row);
+            return { name: page.name, appid: page.appid, source: page.source, followers: page.followers,
+              platforms: page.platforms, releases: (page.releases || []).map(r => `${r.platform} ${r.date}${r.reference ? ' (Steam ref)' : ''}`),
+              earlier: (page.earlierReleases || []).map(r => `${r.platform} ${r.date}`), undated: page.undatedPlatforms || [],
+              art: !!page.art, description: !!page.description, url: D.detailURL(page) };
+          };
+          const listed = [...result.games, ...result.recent];
+          console.log('PREVIEW SITE_COUNTS ' + JSON.stringify({ games: result.games.length, recent: result.recent.length,
+            pageOnly: result.pageOnly.length, twitchPages: pages.size }));
+          for (const [twitch, [igdb, appid, name]] of Object.entries(games)) {
+            const href = pages.get(twitch) || null;
+            const inList = listed.filter(row => row.appid === appid).map(brief);
+            const only = result.pageOnly.filter(row => row.appid === appid).map(brief);
+            console.log('PREVIEW SITE_PAGE ' + JSON.stringify({ twitch, name, appid, href, inList, pageOnly: only }));
+          }
+          JS
+          python -c "import json,sys; sys.path.insert(0,'../work'); from games import GAMES; json.dump(GAMES, open('../work/games.json','w'))"
+          node /tmp/site_check.mjs "$GITHUB_WORKSPACE/site-code" "$GITHUB_WORKSPACE/site/data" "$GITHUB_WORKSPACE/work/games.json"
