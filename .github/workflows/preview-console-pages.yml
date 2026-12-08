@@ -1,8 +1,8 @@
-name: Preview console pages first (read-only)
+name: Preview the 34 Twitch games and 8 requested console games (read-only)
 
-# A one-off check before merging igdb-backend's console-pages-first branch:
-# collect with that branch's code from the stored ledger and print what would
-# change. Nothing is published or written back; this branch is deleted after.
+# A one-off check before the 34-game work: what the requested console games
+# look like once listed, and what the site's data holds for the 34 Twitch games.
+# Nothing is published or written back; this branch is deleted after.
 on:
   push:
     branches: ['preview/console-pages']
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: nintendo
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: danielet087/game-trend-radar-igdb-backend
-          ref: console-pages-first
+          ref: requested-listed
           path: nintendo
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -33,74 +33,39 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: nintendo/requirements*.txt
-      - name: Install dependencies and validate offline
-        env:
-          TURSO_DATABASE_URL: ''
-          TURSO_AUTH_TOKEN: ''
-        run: |
-          python -m pip install --disable-pip-version-check -r requirements-dev.txt
-          python -m pytest -q
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Load the stored ledger (read only)
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Collect with the branch code (no publication)
+      - name: Collect with the requested games listed (no publication)
         env:
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
         run: python -m nintendo_backend.collect --output-dir output --existing input/nintendo_master.json
-      - name: Exclusivity evidence (output files only)
-        run: python -m nintendo_backend.exclusivity --output-dir output
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar
-          ref: main
-          path: site
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-      - name: Check the site reads the new rows
-        working-directory: site
+      - name: Read the site's published data (read only)
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |
           python - <<'PY'
           import json
-          from datetime import datetime, timezone
-          from scripts.build_radar_insights import accepted_nintendo
-          catalog = json.load(open("../nintendo/output/nintendo_upcoming.json", encoding="utf-8"))
-          try:
-              _, rows = accepted_nintendo(catalog, datetime.now(timezone.utc))
-              print("PREVIEW SITE_INSIGHTS " + json.dumps({"accepted": len(rows)}))
-          except Exception as error:
-              print("PREVIEW SITE_INSIGHTS " + json.dumps({"error": str(error)}))
+          from radar_core.storage.workspace import hydrate_directory
+          head = hydrate_directory("site", "danielet087/game-trend-radar")
+          print("PREVIEW HYDRATED " + json.dumps({key: head.get(key) for key in ("revision", "generation")}))
           PY
-          cat > /tmp/site_check.mjs <<'JS'
-          import { readFileSync } from 'node:fs';
-          import { pathToFileURL } from 'node:url';
-          const [site, catalogPath] = process.argv.slice(2);
-          const { consoleData } = await import(pathToFileURL(`${site}/src/data/native.mjs`).href);
-          const payload = JSON.parse(readFileSync(catalogPath, 'utf8'));
-          const { games, pages } = consoleData(payload);
-          const shown = new Set(games.map(game => `igdb:${game.igdbId}`));
-          const skipped = payload.games.filter(row => !shown.has(row.id)).map(row => ({ id: row.id, name: row.display_name || row.name_en, basis: row.popularity_basis, releases: row.releases.length }));
-          console.log('PREVIEW SITE_LIST ' + JSON.stringify({ listed: payload.games.length, shown: games.length, skipped, pages: pages.length,
-            page_ids: pages.map(page => page.igdbId), undated_rows: (payload.undated_games || []).length }));
-          JS
-          node /tmp/site_check.mjs "$GITHUB_WORKSPACE/site" ../nintendo/output/nintendo_upcoming.json
-      - name: Compare with the stored ledger
+      - name: Print the rows
         env:
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
         run: |
           python - <<'PY'
           import json, os
-          from datetime import datetime, timezone
           from pathlib import Path
-          from nintendo_backend.persistence import decode_master
           from nintendo_backend.popularity import REQUESTED_GAMES
           from nintendo_backend.igdb import IGDBClient
-          from scripts.publish import FILES, validate_bundle
 
           def load(path):
               return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -108,131 +73,77 @@ jobs:
           def emit(tag, value):
               print(f"PREVIEW {tag} " + json.dumps(value, ensure_ascii=False, sort_keys=True))
 
-          old = decode_master(load("input/nintendo_master.json"))["games"]
-          new = decode_master(load("output/nintendo_master.json"))["games"]
+          GAMES = {  # twitch id: (igdb id, Steam AppID, name) from the 34-game ticket
+              "78263284": (431380, 5049560, "Alone at School: Christmas"), "1179442652": (346968, 2275860, "Bakudo"),
+              "921298138": (404342, 4656000, "Bombanana!"), "1011911760": (417776, 5000170, "Bore"),
+              "71581338": (368174, 3758950, "Death at Fleming Manor"), "232730099": (404908, 4542740, "Dinghai: The Ocean Pillar"),
+              "961503325": (388421, 3296990, "Fearwoods"), "1010020351": (428580, 5395920, "Frog Collector"),
+              "415998825": (410290, 3669200, "Guildrun"), "1859165268": (412917, 4351380, "Hair Removal Salon Simulator"),
+              "1377036571": (371097, 1374680, "Hazard Levels"), "1346540380": (418017, 4621810, "Livin' the Cream: Ice Cream Simulator"),
+              "2083268712": (413996, 4933500, "Me and You"), "753964693": (360260, 3285880, "Monomoon"),
+              "996056357": (424522, 4954970, "No Body No Problem!"), "1329999471": (164248, 1647220, "Once,in Times of Chaos"),
+              "1098500300": (426378, 4990940, "PC Store Together"), "836767426": (347036, 3432860, "Psycho-Sleuth"),
+              "1803891967": (369448, 3764290, "Re:Burn The Bonfire of Taiwan"), "118837228": (404192, 4156500, "Rekindled"),
+              "1515609083": (379196, 4102120, "Resequence: The Orchard"), "486494023": (432343, 5279840, "Scrapscrap"),
+              "1384848573": (429388, 5472080, "Shred a Billion"), "239709688": (424740, 5413320, "Silver Service"),
+              "1148684672": (411536, 4459590, "Slotbound"), "1860701831": (425365, 3856990, "Spin Tactics"),
+              "86488742": (418260, 5036280, "Tandem Together"), "1254042066": (415005, 292030, "The Witcher 3: Wild Hunt Remastered"),
+              "523020792": (399887, 2860490, "Warota"), "118902696": (427145, 4183130, "We're All In!"),
+              "1661151707": (398388, 3103620, "Witch the Showdown"), "1079429381": (427100, 5175310, "Worst Class Ever"),
+              "1329659566": (216810, 1211600, "Zed Zone"), "444923728": (425594, 5185890, "Zombies Aren't Real"),
+              "791047566": (414975, 4039200, "Exterminauts"),
+          }
+          BULKY = {"summary", "storyline", "description", "short_description", "short_description_en", "media",
+                   "screenshots", "videos", "artworks", "description_zh_tw", "description_en", "platform_descriptions"}
+
+          def trim(row):
+              return {key: value for key, value in row.items() if key not in BULKY}
+
           catalog = load("output/nintendo_upcoming.json")
+          rows = {row["id"]: (row, "games") for row in catalog["games"]}
+          rows.update({row["id"]: (row, "undated_games") for row in catalog.get("undated_games", [])})
+          for id_, title in sorted(REQUESTED_GAMES.items()):
+              found = rows.get("igdb:" + str(id_))
+              emit("REQUESTED_ROW", {"id": id_, "title": title, "where": found[1], "row": trim(found[0])} if found
+                   else {"id": id_, "title": title, "missing": True})
           status = load("output/nintendo_refresh_status.json")
-          steam_page = {row["id"] for row in catalog.get("undated_games", [])}
-
-          def name(row):
-              return row.get("display_name") or row.get("name_en")
-
-          def days(row):
-              found = {}
-              for release in (row.get("releases") or []) + (row.get("earlier_releases") or []):
-                  found.setdefault(release["platform"], [release["date"], release.get("region"),
-                                                         release.get("official_source_name") or release.get("source")])
-              return found
-
-          def shown(key, row):
-              return "list" if row.get("calendar_eligible") else "steam_page" if key in steam_page else "none"
-
-          def store(row):
-              found = {}
-              for code, entry in (row.get("official_store") or {}).items():
-                  if not isinstance(entry, dict):
-                      continue
-                  product, evidence = entry.get("product") or {}, entry.get("evidence") or {}
-                  found[code] = {key: value for key, value in {
-                      "nsuid": product.get("nsuid"), "matched_by": product.get("matched_by"),
-                      "date": evidence.get("date"), "release_status": evidence.get("release_status"),
-                      "confirmed_at": entry.get("confirmed_at"), "outcome": entry.get("outcome")}.items() if value}
-              japan = {code: ((row.get("nintendo_japan") or {}).get(code) or {}).get("product", {}) or {}
-                       for code in ("NS", "NS2")}
-              for code, product in japan.items():
-                  if product:
-                      found.setdefault(code, {})["japan_date"] = product.get("date")
-              return found
-
-          def igdb_days(row):
-              return sorted({(r.get("platform"), r.get("date"), r.get("precision"), r.get("region"))
-                             for r in row.get("release_records") or [] if r.get("platform") in ("NS", "NS2", "PS5")},
-                            key=lambda item: tuple(str(value) for value in item))
-
-          def detail(key, row):
-              return {"id": key, "name": name(row), "name_en": row.get("name_en"), "hypes": row.get("hypes"),
-                      "popscore": row.get("popscore"), "basis": row.get("popularity_basis"),
-                      "platforms": [p.get("code") for p in row.get("platforms") or []],
-                      "eligible": row.get("calendar_eligible"), "reasons": row.get("eligibility_reasons"),
-                      "shown": shown(key, row), "days": days(row),
-                      "undated": [m["platform"] for m in row.get("undated_releases") or []],
-                      "store": store(row), "igdb": igdb_days(row)}
-
-          before = {key for key, row in old.items() if row.get("calendar_eligible")}
-          after = {key for key, row in new.items() if row.get("calendar_eligible")}
-          emit("COUNTS", {"listed_before": len(before), "listed_now": len(after), "steam_page_now": len(steam_page),
-                          "candidates_before": len(old), "candidates_now": len(new)})
-
-          turned = []
-          for key in sorted(before):
-              row = new.get(key)
-              if row is None:
-                  continue
-              was = days(old[key])
-              for mark in row.get("undated_releases") or []:
-                  if mark["platform"] in was:
-                      turned.append({"id": key, "name": name(row), "platform": mark["platform"],
-                                     "was": was[mark["platform"]], "page": mark.get("official_source_name"),
-                                     "url": mark.get("official_source_url"), "basis": mark.get("date_basis"),
-                                     "shown": shown(key, row)})
-          emit("LISTED_TURN_UNDATED", turned)
-          emit("LISTED_DROPPED", [{**detail(key, new[key]), "was": days(old[key])} if key in new
-                                  else {"id": key, "name": name(old[key]), "gone": True}
-                                  for key in sorted(before - after)])
-          changed = []
-          for key in sorted(before & after):
-              was, now = days(old[key]), days(new[key])
-              diff = {code: {"was": was.get(code), "now": now.get(code)}
-                      for code in sorted(set(was) | set(now)) if was.get(code) != now.get(code)}
-              if diff:
-                  changed.append({"id": key, "name": name(new[key]), "versions": diff})
-          emit("LISTED_CHANGED", changed)
-          emit("NEWLY_LISTED", [detail(key, new[key]) for key in sorted(after - before)])
-          emit("REQUESTED", [detail("igdb:" + str(id_), new["igdb:" + str(id_)]) if "igdb:" + str(id_) in new
-                             else {"id": "igdb:" + str(id_), "name": title, "missing": True}
-                             for id_, title in sorted(REQUESTED_GAMES.items())])
-          terms = ("final fantasy vii revelation", "temtem", "kingdom hearts iv", "veronica", "cairn", "少女魔役", "孤山獨影", "majogami", "witcher 3")
-          examples = [detail(key, row) for key, row in sorted(new.items())
-                      if any(term in " ".join(str(row.get(field) or "") for field in ("name_en", "display_name", "name_zh")).lower()
-                             for term in terms)]
-          emit("EXAMPLES", examples)
           summary = status.get("store_page_candidates") or {}
-          emit("RECEIPT", {"candidate_count": summary.get("candidate_count"), "checked": summary.get("checked"),
-                           "listed": len(summary.get("listed") or []), "listed_by_name": summary.get("listed_by_name"),
-                           "undated": len(summary.get("undated") or []),
-                           "undated_shown": {kind: sum(entry.get("shown") == kind for entry in summary.get("undated") or [])
-                                             for kind in ("list", "steam_page", "none")}})
-          emit("RECEIPT_LISTED", summary.get("listed"))
-          emit("RECEIPT_UNDATED", summary.get("undated"))
-          was_undated = {(key, mark["platform"]) for key, row in old.items() for mark in row.get("undated_releases") or []}
-          emit("UNDATED_NEW", [{"id": entry["id"], "name": entry["name"], "platform": code, "shown": entry["shown"]}
-                               for entry in summary.get("undated") or [] for code in entry["platforms"]
-                               if (entry["id"], code) not in was_undated])
-          emit("STEAM_PAGE_BEFORE", sorted(key for key, row in old.items() if row.get("undated_releases")
-                                           and not row.get("calendar_eligible") and not any(
-                                               r for r in row.get("releases") or [])))
-          for field in ("playstation_investigation", "nintendo_japan", "nintendo_codes", "store_pages", "popscore_fetch"):
-              value = status.get(field)
-              if isinstance(value, dict):
-                  value = {key: item for key, item in value.items() if not isinstance(item, (list, dict)) or key in ("outcomes", "guess_outcomes")}
-              emit("STATUS_" + field.upper(), value)
+          emit("REQUESTED_RECEIPT", summary.get("requested"))
+
+          site = Path("site/data")
+          profiles = load(site / "twitch_profiles.json").get("games", {}) if (site / "twitch_profiles.json").is_file() else {}
+          index = load(site / "twitch_series/index.json").get("games", {}) if (site / "twitch_series/index.json").is_file() else {}
+          references = load(site / "steam_references.json") if (site / "steam_references.json").is_file() else {}
+          reference_status = load(site / "steam_reference_status.json") if (site / "steam_reference_status.json").is_file() else {}
+          live = load(site / "nintendo_upcoming.json") if (site / "nintendo_upcoming.json").is_file() else {}
+          live_ids = {row.get("id") for row in live.get("games", []) + live.get("undated_games", [])}
+          emit("SITE_FILES", {"profiles": len(profiles), "index": len(index),
+                              "references": len(references.get("games", [])), "reference_appids": [row["appid"] for row in references.get("games", [])],
+                              "reference_status": {key: value for key, value in reference_status.items() if key != "checkpoints"},
+                              "steam_games": len(list((site / "games").glob("*.json")))})
+          profiles_with_steam = sum(1 for profile in profiles.values()
+                                    if any(site_.get("kind") == "steam" for site_ in profile.get("websites") or []))
+          emit("PROFILE_COUNTS", {"profiles": len(profiles), "with_steam_link": profiles_with_steam})
+          for twitch_id, (igdb_id, appid, name) in GAMES.items():
+              profile, entry = profiles.get(twitch_id), index.get(twitch_id)
+              emit("TWITCH_GAME", {
+                  "twitch": twitch_id, "name": name, "igdb": igdb_id, "appid": appid,
+                  "in_catalog": (site / "games" / f"{appid}.json").is_file(),
+                  "console_live": "igdb:" + str(igdb_id) in live_ids,
+                  "profile": None if profile is None else {key: profile.get(key) for key in
+                                                           ("igdb_id", "name", "name_zh_tw", "websites", "platforms", "releases",
+                                                            "content_withheld", "updated_at")},
+                  "index": None if entry is None else {key: entry.get(key) for key in
+                                                       ("name", "display_name", "aliases", "steam_appids", "tracking_status",
+                                                        "admission_sources", "release_reference", "peak_viewer_count")}})
 
           client = IGDBClient(os.environ["TWITCH_CLIENT_ID"], os.environ["TWITCH_CLIENT_SECRET"])
-          for title in ("Majogami",):
-              rows = client.query("games", f'search "{title}"; fields id,name,hypes,platforms,release_dates.platform,'
-                                           f'release_dates.human,release_dates.category,release_dates.region; limit 5;')
-              emit("IGDB_SEARCH", {"title": title, "found": [
-                  {"id": row["id"], "name": row.get("name"), "hypes": row.get("hypes"), "platforms": row.get("platforms"),
-                   "in_master": "igdb:" + str(row["id"]) in new,
-                   "console": [(r.get("platform"), r.get("human"), r.get("category"), r.get("region"))
-                               for r in row.get("release_dates") or [] if r.get("platform") in (130, 167, 508)]}
-                  for row in rows or []]})
-
-          bundle = {name_: load(Path("output") / name_) for name_ in FILES}
-          try:
-              validate_bundle(bundle, now=datetime.now(timezone.utc))
-              emit("GATE", "ok")
-          except Exception as error:
-              emit("GATE", {"error": type(error).__name__, "reason": getattr(error, "reason", None),
-                            "detail": getattr(error, "detail", None)})
+          ids = sorted({value[0] for value in GAMES.values()})
+          found = client.query("games", f"fields id,name,websites.url,game_type.type,parent_game,version_parent; "
+                                        f"where id = ({','.join(map(str, ids))}); limit 100;")
+          for row in sorted(found or [], key=lambda item: item["id"]):
+              urls = [site_.get("url") for site_ in row.get("websites") or [] if isinstance(site_, dict)]
+              emit("IGDB_WEBSITES", {"id": row["id"], "name": row.get("name"), "type": (row.get("game_type") or {}).get("type"),
+                                     "parent": row.get("parent_game"), "version_parent": row.get("version_parent"),
+                                     "steam": [url for url in urls if "steampowered" in (url or "")]})
           PY
