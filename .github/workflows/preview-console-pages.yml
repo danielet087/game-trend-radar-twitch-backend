@@ -155,7 +155,7 @@ jobs:
           emit("REQUESTED", [detail("igdb:" + str(id_), new["igdb:" + str(id_)]) if "igdb:" + str(id_) in new
                              else {"id": "igdb:" + str(id_), "name": title, "missing": True}
                              for id_, title in sorted(REQUESTED_GAMES.items())])
-          terms = ("final fantasy vii", "temtem", "kingdom hearts iv", "veronica", "cairn", "少女魔役", "孤山獨影")
+          terms = ("final fantasy vii revelation", "temtem", "kingdom hearts iv", "veronica", "cairn", "少女魔役", "孤山獨影", "majogami", "witcher 3")
           examples = [detail(key, row) for key, row in sorted(new.items())
                       if any(term in " ".join(str(row.get(field) or "") for field in ("name_en", "display_name", "name_zh")).lower()
                              for term in terms)]
@@ -168,6 +168,13 @@ jobs:
                                              for kind in ("list", "steam_page", "none")}})
           emit("RECEIPT_LISTED", summary.get("listed"))
           emit("RECEIPT_UNDATED", summary.get("undated"))
+          was_undated = {(key, mark["platform"]) for key, row in old.items() for mark in row.get("undated_releases") or []}
+          emit("UNDATED_NEW", [{"id": entry["id"], "name": entry["name"], "platform": code, "shown": entry["shown"]}
+                               for entry in summary.get("undated") or [] for code in entry["platforms"]
+                               if (entry["id"], code) not in was_undated])
+          emit("STEAM_PAGE_BEFORE", sorted(key for key, row in old.items() if row.get("undated_releases")
+                                           and not row.get("calendar_eligible") and not any(
+                                               r for r in row.get("releases") or [])))
           for field in ("playstation_investigation", "nintendo_japan", "nintendo_codes", "store_pages", "popscore_fetch"):
               value = status.get(field)
               if isinstance(value, dict):
@@ -175,7 +182,7 @@ jobs:
               emit("STATUS_" + field.upper(), value)
 
           client = IGDBClient(os.environ["TWITCH_CLIENT_ID"], os.environ["TWITCH_CLIENT_SECRET"])
-          for title in ("Final Fantasy VII Revelation", "Temtem: Swarm", "Kingdom Hearts IV", "Resident Evil Code: Veronica", "Cairn"):
+          for title in ("Majogami", "Temtem: Swarm"):
               rows = client.query("games", f'search "{title}"; fields id,name,hypes,platforms,release_dates.platform,'
                                            f'release_dates.human,release_dates.category,release_dates.region; limit 5;')
               emit("IGDB_SEARCH", {"title": title, "found": [
