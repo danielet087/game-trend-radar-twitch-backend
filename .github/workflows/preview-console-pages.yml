@@ -3,7 +3,7 @@ name: Check the live site's console release times (read-only)
 # A one-off check of the live site after game-trend-radar#213 and
 # igdb-backend#53 (2026-12-09): an upcoming Taiwan day with the same Japan day
 # (Elements Destiny) shows the day before at 23:00 on its page and calendar,
-# and a Japan-only version keeps Japan's 00:00. Nothing is written anywhere.
+# and a Japan-only version (Hakuoki) keeps Japan's 00:00. Nothing is written anywhere.
 on:
   push:
     branches: ['preview/console-pages']
@@ -42,11 +42,14 @@ jobs:
 
           const consoles = await json('data/nintendo_upcoming.json');
           const games = consoles.games || [];
-          const brief = game => ({ id: game.id, name: game.name, steam: game.steam_appid || game.appid || null,
+          const brief = game => ({ id: game.id, name: game.display_name || game.name_en, steam: game.steam_appid || game.appid || null,
             releases: (game.releases || []).map(row => ({ platform: row.platform, date: row.date, region: row.region, source: row.source,
               basis: row.date_basis, official_date: row.official_date || null, japan_date: row.japan_date || null, utc: row.official_release_time_utc || null })) });
           out('data', { generated_at: consoles.generated_at, games: games.length });
-          for (const game of games.filter(game => /薄桜鬼|薄櫻鬼|hakuo?u?ki|Elements Destiny|Terranigma/i.test(`${game.name} ${game.original_name || ''} ${game.name_zh || ''}`)))
+          const soon = games.flatMap(game => (game.releases || []).filter(row => row.region === 'japan' && row.date >= '2026-12-09' && row.date <= '2026-12-31')
+            .map(row => ({ id: game.id, name: game.display_name || game.name_en, platform: row.platform, date: row.date, basis: row.date_basis })));
+          out('japan_only_soon', soon);
+          for (const game of games.filter(game => /薄桜鬼|薄櫻鬼|haku|ベレジンスキー|berezin/i.test(`${game.name_en || ''} ${game.display_name || ''} ${game.name_zh_tw || ''} ${game.name || ''}`)))
             out('row', brief(game));
 
           const browser = await chromium.launch();
@@ -58,8 +61,8 @@ jobs:
             await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
             await page.waitForTimeout(1500);
           }
-          const pages = [['elements', 'game.html?igdb=143432'], ['terranigma', 'game.html?igdb=414224']];
-          for (const game of games.filter(game => /薄桜鬼|薄櫻鬼|hakuo?u?ki/i.test(`${game.name} ${game.original_name || ''} ${game.name_zh || ''}`)))
+          const pages = [];
+          for (const game of games.filter(game => /薄桜鬼|薄櫻鬼|haku|ベレジンスキー|berezin/i.test(`${game.name_en || ''} ${game.display_name || ''} ${game.name_zh_tw || ''} ${game.name || ''}`)))
             pages.push(['hakuoki', `game.html?igdb=${String(game.id).replace(/^igdb:/, '')}`]);
           for (const [tag, path] of pages) {
             await open(path);
@@ -75,7 +78,7 @@ jobs:
           }
           await open('index.html?view=calendar');
           out('calendar', await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
-            [...day.querySelectorAll('.day-game')].filter(game => /Elements Destiny|薄桜鬼|薄櫻鬼|Hakuo/i.test(game.textContent || ''))
+            [...day.querySelectorAll('.day-game')].filter(game => /薄桜鬼|薄櫻鬼|haku|ベレジンスキー|berezin/i.test(game.textContent || ''))
               .map(game => ({ day: (day.querySelector('a[href*="date="]')?.getAttribute('href') || '').replace(/^.*date=/, ''), text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
                 platform: game.querySelector('.day-platform')?.getAttribute('title')?.slice(0, 120) || '' })))));
           out('errors', errors);
