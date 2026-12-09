@@ -1,8 +1,9 @@
 name: Check the live site's console release times (read-only)
 
 # A one-off check of the live site after game-trend-radar#213 and
-# igdb-backend#53 (2026-12-09): Taiwan/Hong Kong days at Japan's 00:00 and
-# US-only days at New York's 00:00. Nothing is written anywhere.
+# igdb-backend#53 (2026-12-09): an upcoming Taiwan day with the same Japan day
+# (Elements Destiny) shows the day before at 23:00 on its page and calendar,
+# and a Japan-only version keeps Japan's 00:00. Nothing is written anywhere.
 on:
   push:
     branches: ['preview/console-pages']
@@ -40,17 +41,13 @@ jobs:
           const json = async path => { try { const r = await fetch(BASE + path, { cache: 'no-store' }); return r.ok ? r.json() : { status: r.status }; } catch (e) { return { error: String(e) }; } };
 
           const consoles = await json('data/nintendo_upcoming.json');
-          const rows = (consoles.games || []).flatMap(game => [...(game.releases || []), ...(game.earlier_releases || [])]);
-          const pick = (id, platform) => ((consoles.games || []).find(game => game.id === id)?.releases || []).find(row => row.platform === platform) || null;
-          out('data', { generated_at: consoles.generated_at, rows: rows.length, japan_date: rows.filter(row => row.japan_date).length,
-            frying: pick('igdb:280931', 'NS'), layton: pick('igdb:236665', 'NS') });
-          const status = await json('data/nintendo_refresh_status.json');
-          out('receipt', { generated_at: status.generated_at, release_times: status.release_times });
-          const queue = await json('data/scheduler_queue_status.json');
-          out('scheduler', { generated_at: queue.generated_at });
-          const site = await (await fetch(BASE + 'assets/app/releases.json', { cache: 'no-store' })).json().catch(e => String(e));
-          const main = await (await fetch('https://raw.githubusercontent.com/danielet087/game-trend-radar/483fe537f4ee5fc9cd441728c3e239b79e4bb52f/assets/app/releases.json')).json().catch(e => String(e));
-          out('build', { live_is_213: JSON.stringify(site?.[0]) === JSON.stringify(main?.[0]) });
+          const games = consoles.games || [];
+          const brief = game => ({ id: game.id, name: game.name, steam: game.steam_appid || game.appid || null,
+            releases: (game.releases || []).map(row => ({ platform: row.platform, date: row.date, region: row.region, source: row.source,
+              basis: row.date_basis, official_date: row.official_date || null, japan_date: row.japan_date || null, utc: row.official_release_time_utc || null })) });
+          out('data', { generated_at: consoles.generated_at, games: games.length });
+          for (const game of games.filter(game => /薄桜鬼|薄櫻鬼|hakuo?u?ki|Elements Destiny|Terranigma/i.test(`${game.name} ${game.original_name || ''} ${game.name_zh || ''}`)))
+            out('row', brief(game));
 
           const browser = await chromium.launch();
           const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -61,8 +58,10 @@ jobs:
             await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
             await page.waitForTimeout(1500);
           }
-          for (const [tag, path] of [['layton', 'game.html?appid=3384600'], ['llama', 'game.html?appid=2262630'],
-                                     ['frying', 'game.html?igdb=280931'], ['ravenswatch', 'game.html?igdb=208417']]) {
+          const pages = [['elements', 'game.html?igdb=143432'], ['terranigma', 'game.html?igdb=414224']];
+          for (const game of games.filter(game => /薄桜鬼|薄櫻鬼|hakuo?u?ki/i.test(`${game.name} ${game.original_name || ''} ${game.name_zh || ''}`)))
+            pages.push(['hakuoki', `game.html?igdb=${String(game.id).replace(/^igdb:/, '')}`]);
+          for (const [tag, path] of pages) {
             await open(path);
             out(tag, await page.evaluate(() => {
               const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -76,7 +75,7 @@ jobs:
           }
           await open('index.html?view=calendar');
           out('calendar', await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
-            [...day.querySelectorAll('.day-game')].filter(game => /極地煎蛋|Wish Upon|雷頓|Ravenswatch/i.test(game.textContent || ''))
+            [...day.querySelectorAll('.day-game')].filter(game => /Elements Destiny|薄桜鬼|薄櫻鬼|Hakuo/i.test(game.textContent || ''))
               .map(game => ({ day: (day.querySelector('a[href*="date="]')?.getAttribute('href') || '').replace(/^.*date=/, ''), text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
                 platform: game.querySelector('.day-platform')?.getAttribute('title')?.slice(0, 120) || '' })))));
           out('errors', errors);
