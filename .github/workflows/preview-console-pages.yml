@@ -1,11 +1,8 @@
-name: Preview console release times (read-only)
+name: Check the live site for Beetleball's Twitch card (read-only)
 
-# A one-off check before merging the console release-time branches (2026-12-09):
-# rebuild the console list from the stored ledger with igdb-backend's
-# console-release-times code (no network, nothing published or written back),
-# then show it with the site's main code and with its console-release-times
-# code, and print every version whose day, time or label changes, plus the
-# NS/NS2 versions kept as before. This branch is deleted after.
+# A one-off check of the live site after game-trend-radar#212 (2026-12-09):
+# Beetleball's game page shows its Twitch record again and the old Twitch link
+# goes to its Steam page. Nothing is written anywhere.
 on:
   push:
     branches: ['preview/console-pages']
@@ -18,55 +15,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  preview:
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-        with:
-          path: self
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-igdb-backend
-          ref: console-release-times
-          path: nintendo
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar
-          ref: console-release-times
-          path: site
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar
-          ref: main
-          path: site-main
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: nintendo/requirements*.txt
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -r nintendo/requirements.txt
-      - name: Load the stored ledger (read only)
-        working-directory: nintendo
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Rebuild the console list with the branch code (no network)
-        working-directory: nintendo
-        env:
-          PYTHONPATH: ${{ github.workspace }}/nintendo
-        run: python ../self/preview/rebuild.py
-      - name: What the site shows, before and after
+      - name: Install a headless browser
         run: |
-          node self/preview/shown.mjs site-main nintendo/output/nintendo_upcoming.json > before.json
-          node self/preview/shown.mjs site nintendo/output/nintendo_upcoming.json > after.json
-          python self/preview/compare.py before.json after.json nintendo/output/lists.json
+          mkdir -p work && cd work
+          npm init -y >/dev/null
+          npm i --no-save --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Open the live pages
+        working-directory: work
+        run: |
+          cat > live_check.mjs <<'JS'
+          // Read-only check of the live site for Beetleball (2026-12-09). Prints LIVE lines.
+          import { chromium } from 'playwright';
+
+          const BASE = 'https://danielet087.github.io/game-trend-radar/';
+          const AID = 2776270, TWITCH = '958726331';
+          const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
+          const live = await (await fetch(BASE + 'assets/app/releases.json', { cache: 'no-store' })).json().catch(e => String(e));
+          const main = await (await fetch('https://raw.githubusercontent.com/danielet087/game-trend-radar/b57eb771a2a63e430d8b79c1a5e88380d855efc4/assets/app/releases.json')).json().catch(e => String(e));
+          out('build', { live_is_212: JSON.stringify(live?.[0]) === JSON.stringify(main?.[0]), live_first: live?.[0]?.slice?.(0, 3) });
+
+          const browser = await chromium.launch();
+          const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+          const errors = [];
+          page.on('pageerror', error => errors.push(String(error).slice(0, 200)));
+          async function open(path) {
+            await page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+            await page.waitForTimeout(1500);
+          }
+
+          await open(`game.html?appid=${AID}`);
+          await page.locator('#gameHeat').scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
+          await page.waitForFunction(() => !/正在讀取|讀取中/.test(document.getElementById('gameTwitchStatus')?.textContent || ''), null, { timeout: 30000 }).catch(() => {});
+          await page.waitForTimeout(2000);
+          out('game', await page.evaluate(() => {
+            const text = id => (document.getElementById(id)?.textContent || '').replace(/\s+/g, ' ').trim();
+            return { url: location.href.replace(/^.*\//, ''), title: text('gameTitle'), twitchStatus: text('gameTwitchStatus'),
+              twitchText: text('gameTwitchText'), twitchLinks: [...document.querySelectorAll('#gameHeat a[href], #gameTwitch a[href]')]
+                .map(a => a.getAttribute('href')).slice(0, 5) };
+          }));
+
+          await open(`game.html?twitch=${TWITCH}`);
+          out('redirect', page.url().replace(/^.*\//, ''));
+          out('redirect_title', (await page.locator('#gameTitle').textContent().catch(() => '')) || '');
+          out('errors', errors);
+          await browser.close();
+          JS
+          node live_check.mjs
