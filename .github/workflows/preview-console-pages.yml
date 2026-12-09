@@ -1,8 +1,8 @@
-name: Check the live site for Beetleball's Twitch card (read-only)
+name: Check the live site's console release times (read-only)
 
-# A one-off check of the live site after game-trend-radar#212 (2026-12-09):
-# Beetleball's game page shows its Twitch record again and the old Twitch link
-# goes to its Steam page. Nothing is written anywhere.
+# A one-off check of the live site after game-trend-radar#213 and
+# igdb-backend#53 (2026-12-09): Taiwan/Hong Kong days at Japan's 00:00 and
+# US-only days at New York's 00:00. Nothing is written anywhere.
 on:
   push:
     branches: ['preview/console-pages']
@@ -32,15 +32,23 @@ jobs:
         working-directory: work
         run: |
           cat > live_check.mjs <<'JS'
-          // Read-only check of the live site for Beetleball (2026-12-09). Prints LIVE lines.
+          // Read-only check of the live console release times (2026-12-09). Prints LIVE lines.
           import { chromium } from 'playwright';
 
           const BASE = 'https://danielet087.github.io/game-trend-radar/';
-          const AID = 2776270, TWITCH = '958726331';
           const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
-          const live = await (await fetch(BASE + 'assets/app/releases.json', { cache: 'no-store' })).json().catch(e => String(e));
-          const main = await (await fetch('https://raw.githubusercontent.com/danielet087/game-trend-radar/b57eb771a2a63e430d8b79c1a5e88380d855efc4/assets/app/releases.json')).json().catch(e => String(e));
-          out('build', { live_is_212: JSON.stringify(live?.[0]) === JSON.stringify(main?.[0]), live_first: live?.[0]?.slice?.(0, 3) });
+          const json = async path => { try { const r = await fetch(BASE + path, { cache: 'no-store' }); return r.ok ? r.json() : { status: r.status }; } catch (e) { return { error: String(e) }; } };
+
+          const consoles = await json('data/nintendo_upcoming.json');
+          const rows = (consoles.games || []).flatMap(game => [...(game.releases || []), ...(game.earlier_releases || [])]);
+          const pick = (id, platform) => ((consoles.games || []).find(game => game.id === id)?.releases || []).find(row => row.platform === platform) || null;
+          out('data', { generated_at: consoles.generated_at, rows: rows.length, japan_date: rows.filter(row => row.japan_date).length,
+            frying: pick('igdb:280931', 'NS'), layton: pick('igdb:236665', 'NS') });
+          const status = await json('data/nintendo_refresh_status.json');
+          out('receipt', { generated_at: status.generated_at, release_times: status.release_times });
+          const site = await (await fetch(BASE + 'assets/app/releases.json', { cache: 'no-store' })).json().catch(e => String(e));
+          const main = await (await fetch('https://raw.githubusercontent.com/danielet087/game-trend-radar/483fe537f4ee5fc9cd441728c3e239b79e4bb52f/assets/app/releases.json')).json().catch(e => String(e));
+          out('build', { live_is_213: JSON.stringify(site?.[0]) === JSON.stringify(main?.[0]) });
 
           const browser = await chromium.launch();
           const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -51,21 +59,24 @@ jobs:
             await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
             await page.waitForTimeout(1500);
           }
-
-          await open(`game.html?appid=${AID}`);
-          await page.locator('#gameHeat').scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
-          await page.waitForFunction(() => !/正在讀取|讀取中/.test(document.getElementById('gameTwitchStatus')?.textContent || ''), null, { timeout: 30000 }).catch(() => {});
-          await page.waitForTimeout(2000);
-          out('game', await page.evaluate(() => {
-            const text = id => (document.getElementById(id)?.textContent || '').replace(/\s+/g, ' ').trim();
-            return { url: location.href.replace(/^.*\//, ''), title: text('gameTitle'), twitchStatus: text('gameTwitchStatus'),
-              twitchText: text('gameTwitchText'), twitchLinks: [...document.querySelectorAll('#gameHeat a[href], #gameTwitch a[href]')]
-                .map(a => a.getAttribute('href')).slice(0, 5) };
-          }));
-
-          await open(`game.html?twitch=${TWITCH}`);
-          out('redirect', page.url().replace(/^.*\//, ''));
-          out('redirect_title', (await page.locator('#gameTitle').textContent().catch(() => '')) || '');
+          for (const [tag, path] of [['layton', 'game.html?appid=3384600'], ['llama', 'game.html?appid=2262630'],
+                                     ['frying', 'game.html?igdb=280931'], ['ravenswatch', 'game.html?igdb=208417']]) {
+            await open(path);
+            out(tag, await page.evaluate(() => {
+              const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+              return { url: location.href.replace(/^.*\//, ''), title: text(document.getElementById('gameTitle')),
+                hero: [text(document.getElementById('gameHeroLabel')), text(document.getElementById('gameHeroDate')),
+                  text(document.getElementById('gameHeroTime')), text(document.getElementById('gameHeroCountdown'))].join(' | '),
+                versions: [...document.querySelectorAll('#gameVersionRows tr[data-platform]')].map(tr => ({
+                  platform: tr.dataset.platform, text: text(tr).slice(0, 140),
+                  hover: [...tr.querySelectorAll('[title]')].map(el => el.getAttribute('title')).filter(Boolean).slice(0, 3) })) };
+            }));
+          }
+          await open('index.html?view=calendar');
+          out('calendar', await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
+            [...day.querySelectorAll('.day-game')].filter(game => /極地煎蛋|Wish Upon|雷頓|Ravenswatch/i.test(game.textContent || ''))
+              .map(game => ({ day: day.dataset.date || day.getAttribute('aria-label') || '', text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+                platform: game.querySelector('.day-platform')?.getAttribute('title')?.slice(0, 120) || '' })))));
           out('errors', errors);
           await browser.close();
           JS
