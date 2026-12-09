@@ -1,9 +1,8 @@
-name: Check the Twitch games' Steam pages after the merge (read-only)
+name: Check the live site for the 12/08 tickets (read-only)
 
-# A one-off check after merging the 34-game work (2026-12-08): read the
-# published site data and show how the site's main code reads it. Every write
-# stays on this runner; nothing is published or written back. This branch is
-# deleted after.
+# A one-off check of the live site (2026-12-09): open the pages the 12/08
+# handoff tickets name in a headless browser and print what they show. Nothing
+# is written anywhere. This branch is deleted after.
 on:
   push:
     branches: ['preview/console-pages']
@@ -20,142 +19,167 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-igdb-backend
-          ref: main
-          path: nintendo
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar
-          ref: main
-          path: site-code
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Install dependencies
+      - name: Install a headless browser
         run: |
-          python -m pip install --disable-pip-version-check -r nintendo/requirements-dev.txt
-          mkdir -p work
-          cat > work/games.json <<'JSON'
-          {
-            "78263284": [431380, 5049560, "Alone at School: Christmas"], "1179442652": [346968, 2275860, "Bakudo"],
-            "921298138": [404342, 4656000, "Bombanana!"], "1011911760": [417776, 5000170, "Bore"],
-            "71581338": [368174, 3758950, "Death at Fleming Manor"], "232730099": [404908, 4542740, "Dinghai: The Ocean Pillar"],
-            "961503325": [388421, 3296990, "Fearwoods"], "1010020351": [428580, 5395920, "Frog Collector"],
-            "415998825": [410290, 3669200, "Guildrun"], "1859165268": [412917, 4351380, "Hair Removal Salon Simulator"],
-            "1377036571": [371097, 1374680, "Hazard Levels"], "1346540380": [418017, 4621810, "Livin' the Cream: Ice Cream Simulator"],
-            "2083268712": [413996, 4933500, "Me and You"], "753964693": [360260, 3285880, "Monomoon"],
-            "996056357": [424522, 4954970, "No Body No Problem!"], "1329999471": [164248, 1647220, "Once,in Times of Chaos"],
-            "1098500300": [426378, 4990940, "PC Store Together"], "836767426": [347036, 3432860, "Psycho-Sleuth"],
-            "1803891967": [369448, 3764290, "Re:Burn The Bonfire of Taiwan"], "118837228": [404192, 4156500, "Rekindled"],
-            "1515609083": [379196, 4102120, "Resequence: The Orchard"], "486494023": [432343, 5279840, "Scrapscrap"],
-            "1384848573": [429388, 5472080, "Shred a Billion"], "239709688": [424740, 5413320, "Silver Service"],
-            "1148684672": [411536, 4459590, "Slotbound"], "1860701831": [425365, 3856990, "Spin Tactics"],
-            "86488742": [418260, 5036280, "Tandem Together"], "1254042066": [415005, 292030, "The Witcher 3: Wild Hunt Remastered"],
-            "523020792": [399887, 2860490, "Warota"], "118902696": [427145, 4183130, "We're All In!"],
-            "1661151707": [398388, 3103620, "Witch the Showdown"], "1079429381": [427100, 5175310, "Worst Class Ever"],
-            "1329659566": [216810, 1211600, "Zed Zone"], "444923728": [425594, 5185890, "Zombies Aren't Real"],
-            "791047566": [414975, 4039200, "Exterminauts"],
-            "414976863": [0, 2686570, "Waltz and Jam"], "958726331": [0, 2776270, "Beetleball"],
-            "1996317072": [0, 4224290, "Skroll"], "250350212": [0, 4272560, "Breakout Baby"],
-            "868958654": [0, 4418080, "False Echo"], "1344773653": [0, 4304060, "Sonic Pico Park"],
-            "89151154": [0, 4408560, "Split Happens"], "1693890652": [0, 4547180, "Rest Stop"],
-            "1849276013": [0, 5668510, "Suzy Says!"]
-          }
-          JSON
-      - name: Site data (read only)
-        working-directory: nintendo
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          mkdir -p work && cd work
+          npm init -y >/dev/null
+          npm i --no-save --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Open the live pages
+        working-directory: work
         run: |
-          python - <<'PY'
-          import json, os
-          from radar_core.storage.workspace import hydrate_directory
-          head = hydrate_directory(os.path.join(os.environ["GITHUB_WORKSPACE"], "site"), "danielet087/game-trend-radar")
-          print("CHECK HYDRATED " + json.dumps({key: head.get(key) for key in ("revision", "generation")}))
-          status = os.path.join(os.environ["GITHUB_WORKSPACE"], "site/data/steam_reference_status.json")
-          if os.path.isfile(status):
-              report = json.load(open(status, encoding="utf-8"))
-              print("CHECK REFERENCE_STATUS " + json.dumps({key: value for key, value in report.items() if key != "checkpoints"},
-                                                           ensure_ascii=False))
-              twitch = {}
-              for appid, point in (report.get("checkpoints") or {}).items():
-                  twitch[appid] = {key: point.get(key) for key in ("outcome", "reason", "checked_at")}
-              print("CHECK REFERENCE_CHECKPOINTS " + json.dumps(twitch, ensure_ascii=False, sort_keys=True))
-          PY
-      - name: The site's main code reads it
-        working-directory: site-code
-        run: |
-          python - <<'PY'
-          import json
-          from datetime import datetime, timezone
-          from scripts.build_radar_insights import accepted_nintendo
-          catalog = json.load(open("../site/data/nintendo_upcoming.json", encoding="utf-8"))
-          requested = {"igdb:346968", "igdb:404342", "igdb:371097", "igdb:369448", "igdb:415005", "igdb:399887",
-                       "igdb:398388", "igdb:414975"}
-          marked = {row.get("id"): {key: row.get(key) for key in ("name", "popularity_basis", "listed_on_request")}
-                    for row in catalog.get("games", []) if row.get("listed_on_request") is True}
-          try:
-              _, rows = accepted_nintendo(catalog, datetime.now(timezone.utc))
-              print("CHECK SITE_INSIGHTS " + json.dumps({"accepted": len(rows), "marked": marked,
-                    "requested": sorted(key for key in rows if key in requested)}, ensure_ascii=False))
-          except Exception as error:
-              print("CHECK SITE_INSIGHTS " + json.dumps({"error": str(error), "marked": marked}, ensure_ascii=False))
-          PY
-          cat > /tmp/site_check.mjs <<'JS'
-          import { readFileSync, existsSync } from 'node:fs';
-          import { pathToFileURL } from 'node:url';
-          const [code, data, gamesFile] = process.argv.slice(2);
-          const { RadarData: D } = await import(pathToFileURL(`${code}/src/domain/index.mjs`).href);
-          const read = name => existsSync(`${data}/${name}`) ? JSON.parse(readFileSync(`${data}/${name}`, 'utf8')) : null;
-          const catalog = read('catalog.json'), preview = read('steam_preview.json'), nintendo = read('nintendo_upcoming.json');
-          const references = read('steam_references.json'), followers = read('followers.json');
-          const facts = read('store_facts.json')?.games || {};
-          const profiles = read('twitch_profiles.json')?.games || {};
-          const result = D.datasets(catalog, preview, nintendo, references, followers);
-          const pages = D.twitchReferencePages(references);
-          const consolePages = new Map(D.nintendoGames(nintendo).map(row => [String(row.igdbId), D.detailURL(row)]));
-          const games = JSON.parse(readFileSync(gamesFile, 'utf8'));
-          const fact = appid => {
-            const row = facts[String(appid)];
-            return row ? Object.keys(row).filter(key => row[key] !== null && row[key] !== undefined).sort() : null;
+          cat > live_check.mjs <<'JS'
+          // Read-only check of the live site (2026-12-09): the 12/08 handoff tickets'
+          // done states. Prints LIVE <tag> <json> lines; writes nothing anywhere.
+          import { chromium } from 'playwright';
+
+          const BASE = 'https://danielet087.github.io/game-trend-radar/';
+          const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
+          const json = async path => {
+            const response = await fetch(BASE + path, { cache: 'no-store' });
+            if (!response.ok) throw new Error(`${path} ${response.status}`);
+            return response.json();
           };
-          const brief = row => {
-            const page = D.withPageVersions(row);
-            return { name: page.name, appid: page.appid, source: page.source, followers: page.followers,
-              platforms: page.platforms, releases: (page.releases || []).map(r => `${r.platform} ${r.date}${r.reference ? ' (Steam ref)' : ''}`),
-              earlier: (page.earlierReleases || []).map(r => `${r.platform} ${r.date}`), undated: page.undatedPlatforms || [],
-              art: !!page.art, description: !!page.description, url: D.detailURL(page),
-              media: existsSync(`${data}/media/${page.appid}.json`), facts: fact(page.appid) };
-          };
-          const listed = [...result.games, ...result.recent];
-          console.log('CHECK SITE_COUNTS ' + JSON.stringify({ games: result.games.length, recent: result.recent.length,
-            pageOnly: result.pageOnly.length, twitchPages: pages.size,
-            references: (references?.games || []).length }));
-          for (const [twitch, [igdb, appid, name]] of Object.entries(games)) {
-            const href = pages.get(twitch) || null;
-            const inList = listed.filter(row => row.appid === appid).map(brief);
-            const only = result.pageOnly.filter(row => row.appid === appid).map(brief);
-            const profile = profiles[twitch] || null;
-            console.log('CHECK SITE_PAGE ' + JSON.stringify({ twitch, name, appid, href, inList, pageOnly: only,
-              profileSteam: profile ? profile.steam_appids ?? null : 'no profile' }));
+
+          const browser = await chromium.launch();
+          const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+          const page = await context.newPage();
+          const errors = [];
+          page.on('pageerror', error => errors.push(String(error).slice(0, 200)));
+
+          async function open(path, width = 1280) {
+            await page.setViewportSize({ width, height: 900 });
+            await page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForFunction(() => document.getElementById('gameTitle')?.textContent.trim(), null, { timeout: 30000 }).catch(() => {});
+            await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+            await page.waitForTimeout(1200);
           }
-          // Every Twitch-only game with an IGDB profile: where its links go now.
-          const where = { steam: 0, console: 0, simple: 0 };
-          for (const [twitch, profile] of Object.entries(profiles)) {
-            const steam = pages.get(twitch), console_ = consolePages.get(String(profile.igdb_id));
-            const kind = steam ? 'steam' : console_ ? 'console' : 'simple';
-            where[kind]++;
-            console.log('CHECK TWITCH_LINK ' + JSON.stringify({ twitch, name: profile.name, kind, href: steam || console_ || null,
-              steam_appids: profile.steam_appids ?? null }));
+
+          const facts = () => page.evaluate(() => {
+            const visible = el => !!el && !el.closest('[hidden]') && el.getClientRects().length > 0;
+            const row = document.getElementById('descriptionSource');
+            let source = null;
+            if (visible(row)) {
+              const items = [...row.children].filter(visible).map(el => {
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                const rect = [...range.getClientRects()].find(r => r.width && r.height);
+                const box = el.getBoundingClientRect();
+                return { tag: el.tagName.toLowerCase(), text: el.textContent.replace(/\s+/g, ' ').trim().slice(0, 24),
+                  textMid: rect ? Math.round((rect.top + rect.height / 2) * 10) / 10 : null,
+                  boxTop: Math.round(box.top), boxMid: Math.round((box.top + box.height / 2) * 10) / 10 };
+              });
+              // Items on the same visual line: their text middles should match.
+              const lines = [];
+              for (const item of items) {
+                const line = lines.find(l => Math.abs(l.mid - item.boxMid) < 12);
+                if (line) line.items.push(item); else lines.push({ mid: item.boxMid, items: [item] });
+              }
+              const spread = Math.max(0, ...lines.map(l => {
+                const mids = l.items.map(i => i.textMid).filter(v => v !== null);
+                return mids.length > 1 ? Math.max(...mids) - Math.min(...mids) : 0;
+              }));
+              source = { align: getComputedStyle(row).alignItems, lines: lines.length, spread: Math.round(spread * 10) / 10,
+                items: items.map(i => `${i.tag}:${i.text}@${i.textMid}`) };
+            }
+            const text = document.getElementById('gameTwitchText');
+            const twitch = { textShown: visible(text), text: (text?.textContent || '').trim().slice(0, 50),
+              status: (document.getElementById('gameTwitchStatus')?.textContent || '').trim().slice(0, 40) };
+            const card = document.getElementById('gameTwitch'), title = document.getElementById('gameTwitchTitle'),
+              status = document.getElementById('gameTwitchStatus');
+            if (visible(title) && visible(status)) {
+              twitch.titleToStatus = Math.round(status.getBoundingClientRect().top - title.getBoundingClientRect().bottom);
+            }
+            const followersCard = document.querySelector('.followers-intel');
+            if (visible(card) && visible(followersCard)) {
+              twitch.cardTops = [Math.round(followersCard.getBoundingClientRect().top), Math.round(card.getBoundingClientRect().top)];
+            }
+            const chart = document.getElementById('gameHeatChart');
+            const heat = { chart: visible(chart), caption: chart ? [...chart.querySelectorAll('figcaption')].map(el => el.textContent.trim()) : [],
+              afterChart: chart && visible(chart) ? Math.round(chart.closest('.game-heat-card').getBoundingClientRect().bottom - chart.getBoundingClientRect().bottom) : null };
+            const notes = [...document.querySelectorAll('.game-section-note')].filter(visible).map(el => el.textContent.trim()).filter(Boolean);
+            const growth = document.getElementById('gameGrowthLink');
+            const versions = [...document.querySelectorAll('#gameVersionRows tr')].map(tr => tr.textContent.replace(/\s+/g, ' ').trim().slice(0, 70));
+            return { url: location.href.replace(/^.*\//, ''), title: (document.getElementById('gameTitle')?.textContent || '').trim(),
+              description: visible(document.getElementById('gameDescription')) ? document.getElementById('gameDescription').textContent.trim().length : 0,
+              hero: visible(document.getElementById('gameHeroImage')), source, twitch, heat, notes, growth: visible(growth) ? growth.textContent.trim() : null, versions };
+          });
+
+          // 1. Pages named in the tickets.
+          const named = [
+            ['guildrun-redirect', 'game.html?twitch=415998825'],
+            ['hazard-levels', 'game.html?appid=1374680'],
+            ['witcher3', 'game.html?appid=292030'],
+            ['bombanana', 'game.html?appid=4656000'],
+            ['exterminauts-twitch', 'game.html?twitch=791047566'],
+            ['hitman-203140', 'game.html?appid=203140'],
+            ['hitman-1659040', 'game.html?appid=1659040'],
+          ];
+          for (const [tag, path] of named) {
+            try { await open(path); out(`PAGE ${tag}`, await facts()); } catch (error) { out(`PAGE ${tag}`, { error: String(error).slice(0, 200) }); }
           }
-          console.log('CHECK TWITCH_LINK_COUNTS ' + JSON.stringify(where));
+
+          // 2. Steam games from the catalog: find each case the tickets name.
+          const catalog = await json('data/catalog.json').catch(() => null);
+          const appids = (catalog?.games || []).map(game => game.appid).filter(Boolean).slice(0, 45);
+          const found = {};
+          for (const appid of appids) {
+            if (found.english && found.chinese && found.noTwitch && found.withTwitch && found.chart) break;
+            try {
+              await open(`game.html?appid=${appid}`);
+              const f = await facts();
+              const sourceText = f.source?.items.join(' ') || '';
+              if (!found.english && /button:/.test(sourceText)) found.english = { appid, f };
+              if (!found.chinese && /繁中/.test(sourceText) && !/button:/.test(sourceText)) found.chinese = { appid, f };
+              if (!found.noTwitch && /還沒有紀錄/.test(f.twitch.status)) found.noTwitch = { appid, f };
+              if (!found.withTwitch && f.twitch.textShown && /最高觀看/.test(f.twitch.text)) found.withTwitch = { appid, f };
+              if (!found.chart && f.heat.chart) found.chart = { appid, f };
+            } catch (error) { out('SCAN error', { appid, error: String(error).slice(0, 120) }); }
+          }
+          for (const [tag, value] of Object.entries(found)) out(`FOUND ${tag}`, { appid: value.appid, ...value.f });
+          // Phone width for the alignment and Twitch card cases.
+          for (const tag of ['english', 'chinese', 'noTwitch']) {
+            if (!found[tag]) continue;
+            await open(`game.html?appid=${found[tag].appid}`, 390);
+            const f = await facts();
+            out(`PHONE ${tag}`, { appid: found[tag].appid, source: f.source, twitch: f.twitch });
+          }
+
+          // 3. Console games (IGDB pages) without a Twitch record.
+          const nintendo = await json('data/nintendo_upcoming.json').catch(() => null);
+          let consoles = 0;
+          for (const game of (nintendo?.games || []).slice(0, 25)) {
+            const igdb = String(game.id || '').replace(/^igdb:/, ''), date = game.releases?.[0]?.date;
+            if (!igdb || !date) continue;
+            await open(`game.html?igdb=${igdb}&date=${date}`);
+            const f = await facts();
+            if (!f.versions.some(row => /^Steam/.test(row)) && /還沒有紀錄/.test(f.twitch.status)) {
+              out('CONSOLE noTwitch', { igdb, name: game.name, ...f });
+              await open(`game.html?igdb=${igdb}&date=${date}`, 390);
+              const phone = await facts();
+              out('CONSOLE noTwitch phone', { igdb, twitch: phone.twitch });
+              consoles++;
+              if (consoles >= 1) break;
+            }
+          }
+
+          // 4. 開台選題: which games still link to the simple Twitch page.
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await page.goto(BASE + 'stream-planning.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
+          await page.waitForLoadState('networkidle', { timeout: 45000 }).catch(() => {});
+          await page.waitForTimeout(6000);
+          const plan = await page.evaluate(() => {
+            const links = [...document.querySelectorAll('a[href*="game.html"]')];
+            const pick = re => links.filter(a => re.test(a.getAttribute('href'))).map(a => ({ href: a.getAttribute('href'),
+              text: (a.closest('li, article, tr')?.querySelector('h3, h4, strong, .title, [class*="name"]')?.textContent || a.textContent).replace(/\s+/g, ' ').trim().slice(0, 40) }));
+            return { total: links.length, twitch: pick(/\?twitch=/), appid: pick(/\?appid=/).length, igdb: pick(/\?igdb=/).length,
+              targets: pick(/appid=(3669200|1374680|292030|4656000)\b/) };
+          });
+          out('PLAN', plan);
+          out('ERRORS', errors.slice(0, 10));
+          await browser.close();
           JS
-          node /tmp/site_check.mjs "$GITHUB_WORKSPACE/site-code" "$GITHUB_WORKSPACE/site/data" "$GITHUB_WORKSPACE/work/games.json"
+          node live_check.mjs
