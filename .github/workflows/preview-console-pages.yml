@@ -1,8 +1,7 @@
 name: Check the live site for Beetleball (read-only)
 
-# A one-off check of the live site (2026-12-09): Beetleball (Steam 2776270) was
-# added to the Steam list at the owner's request. Open its pages in a headless
-# browser and print what they show. Nothing is written anywhere.
+# A one-off check of the live site (2026-12-09): print Beetleball's release
+# fields from the published Steam list. Nothing is written anywhere.
 on:
   push:
     branches: ['preview/console-pages']
@@ -17,96 +16,15 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Install a headless browser
+      - name: Read the published Steam list
         run: |
-          mkdir -p work && cd work
-          npm init -y >/dev/null
-          npm i --no-save --no-audit --no-fund playwright@1.58.2
-          npx playwright install --with-deps chromium
-      - name: Open the live pages
-        working-directory: work
-        run: |
-          cat > live_check.mjs <<'JS'
-          // Read-only check of the live site for Beetleball (2026-12-09). Prints LIVE lines.
-          import { chromium } from 'playwright';
-
-          const BASE = 'https://danielet087.github.io/game-trend-radar/';
-          const AID = 2776270, TWITCH = '958726331';
-          const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
-          const json = async path => { try { const r = await fetch(BASE + path); return r.ok ? r.json() : { status: r.status }; } catch (e) { return { error: String(e) }; } };
-
-          const catalog = await json('data/catalog.json');
-          const row = (catalog.games || []).find(game => game.appid === AID);
-          out('catalog', { generated_at: catalog.generated_at, count: (catalog.games || []).length, row: row ? Object.fromEntries(
-            ['appid', 'name', 'display_name', 'release_start', 'followers', 'follower_checked_at', 'follower_source', 'steam_type']
-              .map(key => [key, row[key]]).concat([['twitch', !!row.twitch_admission]])) : null });
-          const activity = await json('data/activity.json');
-          out('activity', { generated_at: activity.generated_at, events: (activity.events || []).length,
-            beetleball: (activity.events || []).filter(event => event.appid === AID) });
-          const references = await json('data/steam_references.json');
-          const refs = Array.isArray(references) ? references : references.games || references.references || [];
-          out('reference', refs.filter(ref => ref && ref.appid === AID).map(ref => ({ appid: ref.appid, twitch: ref.twitch_game_ids })));
-
-          const index = await json('data/twitch_series/index.json');
-          const entry = index.games?.[TWITCH];
-          out('series', entry ? Object.fromEntries(['name', 'display_name', 'steam_appids', 'tracking_status', 'tracking_reason',
-            'peak_viewer_count', 'first_hour', 'last_hour', 'archive_eligible'].map(key => [key, entry[key]])) : { missing: true, generated_at: index.generated_at });
-
-          const browser = await chromium.launch();
-          const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-          const errors = [];
-          page.on('pageerror', error => errors.push(String(error).slice(0, 200)));
-          async function open(path) {
-            await page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 60000 });
-            await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-            await page.waitForTimeout(1500);
-          }
-
-          await open(`game.html?appid=${AID}`);
-          await page.locator('#gameTwitch').scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
-          await page.waitForFunction(() => !/正在讀取/.test(document.getElementById('gameTwitchStatus')?.textContent || ''), null, { timeout: 30000 }).catch(() => {});
-          out('game', await page.evaluate(() => {
-            const text = id => (document.getElementById(id)?.textContent || '').replace(/\s+/g, ' ').trim();
-            const shown = id => { const el = document.getElementById(id); return !!el && !el.closest('[hidden]') && el.getClientRects().length > 0; };
-            return { url: location.href.replace(/^.*\//, ''), title: text('gameTitle'), hero: document.getElementById('gameHeroImage')?.currentSrc || null,
-              heroDate: text('gameHeroDate'), heroLabel: text('gameHeroLabel'), countdown: text('gameHeroCountdown'),
-              followers: text('gameFollowers').slice(0, 80), followersShown: shown('gameFollowers'),
-              media: shown('gameMedia'), shots: document.querySelectorAll('#gameShots img').length, steam: document.getElementById('gameSteam')?.href || null,
-              versions: [...document.querySelectorAll('#gameVersionRows tr')].map(tr => tr.textContent.replace(/\s+/g, ' ').trim().slice(0, 120)),
-              news: text('gameNewsList').slice(0, 300), facts: text('gameFacts').slice(0, 200), description: text('gameDescription').slice(0, 60),
-              twitch: text('gameTwitchStatus').slice(0, 80) };
-          }));
-
-          for (const path of ['games.html', 'released.html']) {
-            await open(path);
-            const search = page.locator('#searchInput');
-            if (await search.count()) { await search.fill('Beetleball'); await page.waitForTimeout(1500); }
-            out(`list ${path}`, await page.evaluate(aid => ({ count: (document.getElementById('resultCount')?.textContent || '').trim(),
-              links: [...document.querySelectorAll('a[href*="appid="]')].map(a => a.getAttribute('href')).filter(href => href.includes(String(aid))).slice(0, 3),
-              mentions: (document.body.innerText.match(/Beetleball/g) || []).length }), AID));
-          }
-
-          for (const path of ['stream-planning.html', 'twitch.html', `twitch-game.html?game=${TWITCH}`]) {
-            await open(path);
-            const search = page.locator('#gameSearch');
-            if (await search.count()) { await search.fill('Beetleball'); await page.waitForTimeout(1500); }
-            out(`twitch ${path}`, await page.evaluate(([aid, twitch]) => ({
-              links: [...new Set([...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href'))
-                .filter(href => href.includes(`appid=${aid}`) || href.includes(`twitch=${twitch}`)))],
-              mentions: (document.body.innerText.match(/Beetleball/g) || []).length,
-              around: [...document.querySelectorAll('a, li, article, section, tr')].filter(el => /Beetleball/.test(el.textContent || '') && el.textContent.length < 400)
-                .slice(-2).map(el => ({ tag: el.tagName, href: el.getAttribute('href'), text: el.textContent.replace(/\s+/g, ' ').trim().slice(0, 160),
-                  links: [...el.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).slice(0, 4) })) }), [AID, TWITCH]));
-          }
-
-          await open(`game.html?twitch=${TWITCH}`);
-          out('redirect', page.url().replace(/^.*\//, ''));
-          out('errors', errors);
-          await browser.close();
-          JS
-          node live_check.mjs
+          node --input-type=module -e "
+          const catalog = await (await fetch('https://danielet087.github.io/game-trend-radar/data/catalog.json')).json();
+          const row = (catalog.games || []).find(game => game.appid === 2776270);
+          console.log('LIVE release ' + JSON.stringify(row && Object.fromEntries(Object.entries(row).filter(([key]) => /release|store_date|date_/.test(key)))));
+          "
