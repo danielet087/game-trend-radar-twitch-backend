@@ -1,4 +1,4 @@
-name: Why upcoming NS/NS2 versions have no Japan eShop product (read-only)
+name: What Nintendo Japan's software search can answer (read-only)
 
 # A one-off check (2026-12-09, ticket 日本eShop沒對到的版本查原因並補上): rebuild
 # the console list from the stored ledger with igdb-backend main (no network),
@@ -26,27 +26,10 @@ jobs:
         with:
           path: self
           persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-igdb-backend
-          ref: main
-          path: nintendo
-          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: nintendo/requirements*.txt
-      - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -r nintendo/requirements.txt
-      - name: Load the stored ledger (read only)
-        working-directory: nintendo
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Search Nintendo Japan for each version (read only)
-        working-directory: nintendo
-        env:
-          PYTHONPATH: ${{ github.workspace }}/nintendo
-        run: python ../self/preview/japan_diag.py 320
+      - name: What Nintendo Japan's search can answer (read only)
+        run: |
+          python -m pip install --disable-pip-version-check requests
+          python self/preview/japan_explore.py
