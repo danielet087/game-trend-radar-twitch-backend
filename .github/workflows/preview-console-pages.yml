@@ -1,9 +1,11 @@
-name: Check the official checkpoint's database acknowledgement (read-only)
+name: Check the live site's demo listings and Japan eShop times (read-only)
 
-# A one-off check (2026-12-09): the Steam backend branch
-# official-checkpoint-database-ack reads an acknowledged checkpoint publication
-# from the database when the backend's own source has no Git projection. Reads
-# the database only; nothing is published or written back.
+# A one-off check of the live site after game-trend-radar#215,
+# content-backend#38, backend#88 and igdb-backend#54 (2026-12-09): the three
+# Steam games listed for their free demo (last upcoming group, demo day on the
+# calendar, game page estimate) and the upcoming NS/NS2 versions matched to
+# Japan's eShop by software code. Waits for the deploy that carries the
+# listings. Nothing is written anywhere.
 on:
   push:
     branches: ['preview/console-pages']
@@ -16,36 +18,108 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  preview:
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      RADAR_DATABASE_PRIMARY: '1'
+    timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          path: self
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-backend
-          ref: official-checkpoint-database-ack
-          path: steam
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Install the Steam backend
-        working-directory: steam
-        run: python -m pip install --disable-pip-version-check -q -r requirements.txt
-      - name: Load the Steam backend's state (read only)
-        working-directory: steam
+          node-version: '24'
+      - name: Install a headless browser
         run: |
-          git config user.name "preview"
-          git config user.email "preview@users.noreply.github.com"
-          python -m radar_core.storage.primary hydrate --root . --source danielet087/game-trend-radar-backend@main
-      - name: Read the acknowledged baseline from the database
-        working-directory: steam
-        run: PYTHONPATH=. python -u ../self/preview/checkpoint_ack_check.py
+          mkdir -p work && cd work
+          npm init -y >/dev/null
+          npm i --no-save --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Open the live pages
+        working-directory: work
+        run: |
+          cat > live_check.mjs <<'JS'
+          // Read-only check of the live demo listings and Japan eShop times (2026-12-09). Prints LIVE lines.
+          import { chromium } from 'playwright';
+
+          const BASE = 'https://danielet087.github.io/game-trend-radar/';
+          const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
+          const json = async path => { try { const r = await fetch(BASE + path + '?t=' + Date.now(), { cache: 'no-store' }); return r.ok ? r.json() : { status: r.status }; } catch (e) { return { error: String(e) }; } };
+          const LISTED = [4272560, 4418080, 4224290];
+
+          let listed = [];
+          for (let i = 0; i < 40; i++) {
+            const refs = await json('data/steam_references.json');
+            listed = (refs.games || []).filter(row => row?.reference?.listing).map(row => ({ appid: row.appid, name: row.name,
+              raw: row.reference.listing.release_raw, demo: row.reference.listing.demo_appid, twitch: row.reference.listing.twitch_admission?.twitch_game_id }));
+            if (listed.length) { out('references', { generated_at: refs.generated_at, listed }); break; }
+            out('waiting', { i, generated_at: refs.generated_at || refs.status || refs.error });
+            await new Promise(resolve => setTimeout(resolve, 60000));
+          }
+          const facts = await json('data/store_facts.json');
+          out('demos', LISTED.map(appid => ({ appid, demo: facts?.games?.[String(appid)]?.demo || null })));
+
+          const consoles = await json('data/nintendo_upcoming.json');
+          const pattern = /Armatus|阿瑪塔斯|メトロイド|Metroid|密特羅德|League-?Man|リーグマン|棒球殺手|Tomb Raider|古墓奇兵|ゼルダ無双|ZELDA無雙/i;
+          for (const game of (consoles.games || []).filter(game => pattern.test(`${game.name} ${game.original_name || ''} ${game.name_zh || ''}`)))
+            out('console', { id: game.id, name: game.name, releases: (game.releases || []).filter(row => ['NS', 'NS2'].includes(row.platform)).map(row => ({
+              platform: row.platform, date: row.date, source: row.source, official_date: row.official_date || null, japan_date: row.japan_date || null })) });
+          const status = await json('data/nintendo_refresh_status.json');
+          const found = [];
+          (function walk(value, path) {
+            if (!value || typeof value !== 'object') return;
+            for (const [key, item] of Object.entries(value)) {
+              if (/found_by_code|release_times/.test(key)) found.push({ path: path + key, value: JSON.stringify(item).slice(0, 300) });
+              else walk(item, path + key + '.');
+            }
+          })(status, '');
+          out('receipt', { generated_at: status.generated_at || null, found });
+
+          const browser = await chromium.launch();
+          const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+          const errors = [];
+          page.on('pageerror', error => errors.push(String(error).slice(0, 200)));
+          async function open(path) {
+            await page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+            await page.waitForTimeout(1500);
+          }
+          const text = 'el => (el?.textContent || "").replace(/\\s+/g, " ").trim()';
+
+          await open('upcoming.html');
+          for (let i = 0; i < 40; i++) {
+            const more = page.locator('#loadMoreWrap:not([hidden]) #loadMore');
+            if (!(await more.count())) break;
+            await more.first().click();
+            await page.waitForTimeout(400);
+          }
+          out('upcoming', await page.evaluate(() => {
+            const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+            const heading = document.querySelector('.list-group-heading');
+            const after = [];
+            for (let node = heading?.nextElementSibling; node && after.length < 6; node = node.nextElementSibling) after.push(text(node).slice(0, 180));
+            const before = text(heading?.previousElementSibling).slice(0, 120);
+            return { heading: text(heading), before, after };
+          }));
+
+          for (const month of ['2026-08', '2026-10']) {
+            await open(`index.html?view=calendar&month=${month}`);
+            out(`calendar ${month}`, await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
+              [...day.querySelectorAll('.day-game')].filter(game => /BREAKOUT BABY|False Echo|SKROLL/i.test(game.textContent || ''))
+                .map(game => ({ day: (day.querySelector('a[href*="date="]')?.getAttribute('href') || '').replace(/^.*date=/, ''),
+                  text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) })))));
+          }
+          await open('date.html?date=2026-10-18');
+          out('date 2026-10-18', await page.evaluate(() => [...document.querySelectorAll('a[href*="appid=4224290"]')].map(a => (a.closest('article, li, div')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)).slice(0, 2)));
+
+          for (const appid of LISTED) {
+            await open(`game.html?appid=${appid}`);
+            out(`game ${appid}`, await page.evaluate(() => {
+              const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+              return { title: text(document.getElementById('gameTitle')),
+                hero: [text(document.getElementById('gameHeroLabel')), text(document.getElementById('gameHeroDate')),
+                  text(document.getElementById('gameHeroTime')), text(document.getElementById('gameHeroCountdown'))].join(' | '),
+                versions: [...document.querySelectorAll('#gameVersionRows tr[data-platform]')].map(tr => ({ platform: tr.dataset.platform, text: text(tr).slice(0, 160),
+                  links: [...tr.querySelectorAll('a')].map(a => `${text(a)} ${a.getAttribute('href')}`).slice(0, 4) })) };
+            }));
+          }
+          out('errors', errors);
+          await browser.close();
+          JS
+          node live_check.mjs
