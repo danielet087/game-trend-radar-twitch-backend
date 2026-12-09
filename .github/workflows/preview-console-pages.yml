@@ -1,11 +1,9 @@
-name: Trial the Steam queue's demo listing and its game pages (read-only)
+name: Check the official checkpoint's database acknowledgement (read-only)
 
-# A one-off check for the ticket Twitch帶進Steam清單-有Demo也收 (2026-12-09):
-# run the Steam backend branch twitch-demo-listing's intake on the hydrated
-# queue state with the stored Twitch evidence of every game waiting on an exact
-# Taiwan date, then the content backend branch demo-listing-references's
-# reference refresh on that result. Local copies only: no evidence pin, no
-# publication, nothing written back.
+# A one-off check (2026-12-09): the Steam backend branch
+# official-checkpoint-database-ack reads an acknowledged checkpoint publication
+# from the database when the backend's own source has no Git projection. Reads
+# the database only; nothing is published or written back.
 on:
   push:
     branches: ['preview/console-pages']
@@ -20,7 +18,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
@@ -33,39 +31,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: danielet087/game-trend-radar-backend
-          ref: twitch-demo-listing
+          ref: official-checkpoint-database-ack
           path: steam
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-content-backend
-          ref: demo-listing-references
-          path: content
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Install both backends in their own environments
-        run: |
-          python -m venv "$RUNNER_TEMP/steam-env"
-          python -m venv "$RUNNER_TEMP/content-env"
-          (cd steam && "$RUNNER_TEMP/steam-env/bin/pip" install --disable-pip-version-check -q -r requirements.txt)
-          (cd content && "$RUNNER_TEMP/content-env/bin/pip" install --disable-pip-version-check -q -r content_backend/requirements.txt)
+      - name: Install the Steam backend
+        working-directory: steam
+        run: python -m pip install --disable-pip-version-check -q -r requirements.txt
       - name: Load the Steam backend's state (read only)
         working-directory: steam
         run: |
           git config user.name "preview"
           git config user.email "preview@users.noreply.github.com"
-          "$RUNNER_TEMP/steam-env/bin/python" -m radar_core.storage.primary hydrate --root . --source danielet087/game-trend-radar-backend@main
-      - name: Run the intake with the stored Twitch evidence (local copies only)
+          python -m radar_core.storage.primary hydrate --root . --source danielet087/game-trend-radar-backend@main
+      - name: Read the acknowledged baseline from the database
         working-directory: steam
-        run: PYTHONPATH=. "$RUNNER_TEMP/steam-env/bin/python" -u ../self/preview/demo_listing_trial.py "$RUNNER_TEMP/trial/twitch_steam_import_state.json"
-      - name: Refresh the Steam references on the trial's listings (local copies only)
-        working-directory: content
-        run: |
-          PYTHONPATH=content_backend "$RUNNER_TEMP/content-env/bin/python" -m radar_backend.jobs.prepare_state --frontend frontend --listings backend
-          cp "$RUNNER_TEMP/trial/twitch_steam_import_state.json" backend/data/twitch_steam_import_state.json
-          PYTHONPATH=content_backend "$RUNNER_TEMP/content-env/bin/python" -u content_backend/refresh_references.py \
-            --data-dir frontend/data --max-games 60 --max-seconds 150 \
-            --listings backend/data/twitch_steam_import_state.json
-          "$RUNNER_TEMP/content-env/bin/python" -u ../self/preview/demo_listing_pages.py frontend/data frontend/data/steam_reference_status.json
+        run: PYTHONPATH=. python -u ../self/preview/checkpoint_ack_check.py
