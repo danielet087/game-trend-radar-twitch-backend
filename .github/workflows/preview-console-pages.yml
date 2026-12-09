@@ -1,4 +1,4 @@
-name: Preview the Japan eShop lookups by software code (read-only)
+name: Check a few Japan eShop products (read-only)
 
 # A one-off check before merging igdb-backend japan-eshop-code-search
 # (2026-12-09, ticket 日本eShop沒對到的版本查原因並補上): load the stored ledger,
@@ -20,53 +20,16 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           path: self
           persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-igdb-backend
-          ref: japan-eshop-code-search
-          path: nintendo
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-igdb-backend
-          ref: main
-          path: nintendo-main
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar
-          ref: main
-          path: site-main
-          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: nintendo/requirements*.txt
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -r nintendo/requirements.txt
-      - name: Load the stored ledger (read only)
-        working-directory: nintendo
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Look the games up with main's and the branch's code (read only)
-        working-directory: nintendo
-        env:
-          PYTHONPATH: ${{ github.workspace }}/nintendo
-        run: python ../self/preview/japan_preview.py ../nintendo-main/nintendo_backend/nintendo_japan.py 450
-      - name: What the site shows, before and after
-        run: |
-          node self/preview/shown.mjs site-main nintendo/output/before.json > before_shown.json
-          node self/preview/shown.mjs site-main nintendo/output/after.json > after_shown.json
-          python self/preview/japan_compare.py before_shown.json after_shown.json nintendo/output/lookups.json
+        run: python -m pip install --disable-pip-version-check requests
+      - name: Search Nintendo Japan (read only)
+        run: python self/preview/japan_check.py
