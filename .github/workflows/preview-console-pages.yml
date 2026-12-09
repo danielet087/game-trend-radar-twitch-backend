@@ -46,6 +46,8 @@ jobs:
             frying: pick('igdb:280931', 'NS'), layton: pick('igdb:236665', 'NS') });
           const status = await json('data/nintendo_refresh_status.json');
           out('receipt', { generated_at: status.generated_at, release_times: status.release_times });
+          const queue = await json('data/scheduler_queue_status.json');
+          out('scheduler', { generated_at: queue.generated_at });
           const site = await (await fetch(BASE + 'assets/app/releases.json', { cache: 'no-store' })).json().catch(e => String(e));
           const main = await (await fetch('https://raw.githubusercontent.com/danielet087/game-trend-radar/483fe537f4ee5fc9cd441728c3e239b79e4bb52f/assets/app/releases.json')).json().catch(e => String(e));
           out('build', { live_is_213: JSON.stringify(site?.[0]) === JSON.stringify(main?.[0]) });
@@ -75,7 +77,7 @@ jobs:
           await open('index.html?view=calendar');
           out('calendar', await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
             [...day.querySelectorAll('.day-game')].filter(game => /極地煎蛋|Wish Upon|雷頓|Ravenswatch/i.test(game.textContent || ''))
-              .map(game => ({ day: day.dataset.date || day.getAttribute('aria-label') || '', text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+              .map(game => ({ day: (day.querySelector('a[href*="date="]')?.getAttribute('href') || '').replace(/^.*date=/, ''), text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
                 platform: game.querySelector('.day-platform')?.getAttribute('title')?.slice(0, 120) || '' })))));
           out('errors', errors);
           await browser.close();
