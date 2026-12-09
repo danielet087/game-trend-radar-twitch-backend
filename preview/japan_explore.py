@@ -1,79 +1,65 @@
-"""What Nintendo Japan's software search can answer: read-only, about 40 requests.
-
-Prints EXPLORE lines: the reply's fields, whether it can list upcoming games by
-hardware or find a software code, and every item some searches returned.
+"""What Nintendo Japan's software search can answer by software code, and the
+codes Nintendo Taiwan gives the same games: read-only, about 30 requests.
+Prints EXPLORE lines.
 """
 import json
 import time
 
 import requests
 
-URL = "https://search.nintendo.jp/nintendo_soft/search.json"
+JP = "https://search.nintendo.jp/nintendo_soft/search.json"
+TW = "https://www.nintendo.com/tw/api/search"
 session = requests.Session()
 session.trust_env = False
 count = {"n": 0}
 
 
-def get(params):
+def get(url, params):
     if count["n"]:
         time.sleep(1.0)
     count["n"] += 1
     try:
-        response = session.get(URL, params=params, timeout=15, allow_redirects=False)
+        response = session.get(url, params=params, timeout=20, allow_redirects=False)
     except requests.RequestException as error:
         return {"error": type(error).__name__}
     if response.status_code != 200:
-        return {"http": response.status_code, "body": response.text[:200]}
+        return {"http": response.status_code}
     try:
         return response.json()
     except ValueError:
         return {"not_json": response.text[:200]}
 
 
-def brief(item):
-    return {key: item.get(key) for key in ("title", "hard", "sform", "sctg", "sdate", "dsdate", "icode", "nsuid", "ssitu", "maker")}
-
-
-def show(tag, params, items=8):
-    document = get(params)
+def japan(tag, params):
+    document = get(JP, params)
     result = document.get("result") if isinstance(document, dict) else None
-    if not isinstance(result, dict):
-        print("EXPLORE " + json.dumps({"tag": tag, "params": params, "reply": str(document)[:300]}, ensure_ascii=False), flush=True)
-        return document
-    found = result.get("items") or []
-    print("EXPLORE " + json.dumps({"tag": tag, "params": params, "total": result.get("total"), "count": len(found),
-                                   "items": [brief(item) for item in found[:items]]}, ensure_ascii=False), flush=True)
-    return document
+    items = (result or {}).get("items") or []
+    print("EXPLORE " + json.dumps({"tag": tag, "params": params, "total": (result or {}).get("total"), "reply": None if result else str(document)[:200],
+                                   "items": [{key: item.get(key) for key in ("title", "hard", "sform", "sctg", "sdate", "icode", "nsuid", "ssitu")}
+                                             for item in items[:12]]}, ensure_ascii=False), flush=True)
 
 
-# 1. The reply's fields.
-document = show("fields", {"q": "Armatus", "limit": 50})
-items = ((document or {}).get("result") or {}).get("items") or []
-print("EXPLORE " + json.dumps({"tag": "item_fields", "document_keys": sorted((document or {}).keys()),
-                               "result_keys": sorted(((document or {}).get("result") or {}).keys()),
-                               "first_item": items[0] if items else None}, ensure_ascii=False), flush=True)
+# 1. Codes: a prefix, several codes at once.
+for tag, query in [("prefix", "icode_s:ACPE*"), ("or_group", "icode_s:(ABVTA OR ACPEA)"), ("or_fields", "icode_s:ABVTA OR icode_s:ACPEA"),
+                   ("prefix_ns", "icode_s:BUZX*"), ("lowercase", "icode_s:abvta"), ("prefix_hard", "icode_s:AB3S*")]:
+    japan(tag, {"fq": query, "limit": 50})
+japan("prefix_with_hard", {"fq": "icode_s:AB3S*", "opt_hard": "1_HAC", "limit": 50})
 
-# 2. Listing or filtering without a name.
-for tag, params in [
-        ("list_ns2", {"opt_hard": "05_BEE", "limit": 50, "sort": "sodate asc"}),
-        ("list_ns2_preorder", {"opt_sshow": 1, "opt_hard": "05_BEE", "fq": "ssitu_s:preorder", "limit": 50, "sort": "sodate asc"}),
-        ("list_ns2_all_q", {"q": "*", "opt_hard": "05_BEE", "limit": 50, "sort": "sodate desc"}),
-        ("fq_icode_s", {"fq": "icode_s:ABVTA", "limit": 50}),
-        ("fq_icode", {"fq": "icode:ABVTA", "limit": 50}),
-        ("q_star_fq_icode_s", {"q": "*", "fq": "icode_s:ABVTA", "limit": 50}),
-        ("q_icode_prefix", {"q": "ABVT*", "limit": 50}),
-        ("fq_sodate", {"fq": "sodate_s:[20270101 TO 20270331]", "opt_hard": "05_BEE", "limit": 50, "sort": "sodate asc"}),
-        ("list_ns2_page2", {"opt_hard": "05_BEE", "limit": 50, "page": 2, "sort": "sodate asc"})]:
-    show(tag, params)
+# 2. Nintendo Taiwan's own data for the same games: title, hardware, code, title ID, days.
+codes = set()
+for name in ["Persona 4 Revival", "Phantom Echoes", "LEAGUE-MAN", "TAG FORCE GX", "Armatus", "密特羅德", "ZELDA無雙", "古墓奇兵",
+             "Melty Blood", "Wo Long"]:
+    document = get(TW, {"k": name, "directory": "software", "size": 50, "p": 1})
+    items = (document or {}).get("items") or [] if isinstance(document, dict) else []
+    rows = [{key: item.get(key) for key in ("title", "region", "hardwareCategory", "softCode", "nsuid", "releaseDate",
+                                            "releaseDatePackage", "releaseDateDownload", "category")}
+            for item in items if isinstance(item, dict) and item.get("region") == "taiwan"][:8]
+    print("EXPLORE " + json.dumps({"tag": "taiwan:" + name, "total": (document or {}).get("total") if isinstance(document, dict) else None,
+                                   "reply": None if items else str(document)[:200], "rows": rows}, ensure_ascii=False), flush=True)
+    codes |= {str(row["softCode"]).upper() for row in rows if isinstance(row.get("softCode"), str) and len(row["softCode"]) == 5}
 
-# 3. Japanese names IGDB does not have.
-for name in ["ゼルダ無双", "メトロイド", "ペルソナ4", "ペルソナ４", "陰の実力者", "MELTY BLOOD", "ウォーロン", "イース8", "イースVIII",
-             "遊戯王", "スーパーバトルゴルフ", "007 ファーストライト", "トロピコ", "トライン", "ドームキーパー", "Among Us",
-             "でびるコネクショん", "でびるコネクション"]:
-    show("name:" + name, {"q": name, "limit": 50}, items=12)
-
-# 4. Every item some of today's searches returned (the ones with no near title).
-for name in ["Ravenswatch", "Hark the Ghoul", "Storyteller", "Cassette Beasts 2002", "でびコネ", "Ys VIII: Lacrimosa of Dana",
-             "007 퍼스트 라이트", "Everything Is Crab"]:
-    show("all:" + name, {"q": name, "limit": 50}, items=20)
+# 3. Nintendo Japan by each Taiwan code, exact and as the same software.
+for code in sorted(codes)[:12]:
+    japan("tw_code:" + code, {"fq": f"icode_s:{code}", "limit": 50})
+    japan("tw_prefix:" + code[:4], {"fq": f"icode_s:{code[:4]}*", "limit": 50})
 print("EXPLORE " + json.dumps({"tag": "requests", "count": count["n"]}))
