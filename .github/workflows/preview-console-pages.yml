@@ -1,4 +1,4 @@
-name: Check the live site's demo listings and Japan eShop times (read-only)
+name: Check the live demo listing calendar day and Japan eShop times (read-only)
 
 # A one-off check of the live site after game-trend-radar#215,
 # content-backend#38, backend#88 and igdb-backend#54 (2026-12-09): the three
@@ -35,41 +35,19 @@ jobs:
         working-directory: work
         run: |
           cat > live_check.mjs <<'JS'
-          // Read-only check of the live demo listings and Japan eShop times (2026-12-09). Prints LIVE lines.
+          // Read-only follow-up (2026-12-09 15:4x): False Echo shows as 虛妄迴響; console names are display_name/name_en.
           import { chromium } from 'playwright';
 
           const BASE = 'https://danielet087.github.io/game-trend-radar/';
           const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
           const json = async path => { try { const r = await fetch(BASE + path + '?t=' + Date.now(), { cache: 'no-store' }); return r.ok ? r.json() : { status: r.status }; } catch (e) { return { error: String(e) }; } };
-          const LISTED = [4272560, 4418080, 4224290];
-
-          let listed = [];
-          for (let i = 0; i < 40; i++) {
-            const refs = await json('data/steam_references.json');
-            listed = (refs.games || []).filter(row => row?.reference?.listing).map(row => ({ appid: row.appid, name: row.name,
-              raw: row.reference.listing.release_raw, demo: row.reference.listing.demo_appid, twitch: row.reference.listing.twitch_admission?.twitch_game_id }));
-            if (listed.length) { out('references', { generated_at: refs.generated_at, listed }); break; }
-            out('waiting', { i, generated_at: refs.generated_at || refs.status || refs.error });
-            await new Promise(resolve => setTimeout(resolve, 60000));
-          }
-          const facts = await json('data/store_facts.json');
-          out('demos', LISTED.map(appid => ({ appid, demo: facts?.games?.[String(appid)]?.demo || null })));
 
           const consoles = await json('data/nintendo_upcoming.json');
-          const pattern = /Armatus|阿瑪塔斯|メトロイド|Metroid|密特羅德|League-?Man|リーグマン|棒球殺手|Tomb Raider|古墓奇兵|ゼルダ無双|ZELDA無雙/i;
-          for (const game of (consoles.games || []).filter(game => pattern.test(`${game.name} ${game.original_name || ''} ${game.name_zh || ''}`)))
-            out('console', { id: game.id, name: game.name, releases: (game.releases || []).filter(row => ['NS', 'NS2'].includes(row.platform)).map(row => ({
-              platform: row.platform, date: row.date, source: row.source, official_date: row.official_date || null, japan_date: row.japan_date || null })) });
-          const status = await json('data/nintendo_refresh_status.json');
-          const found = [];
-          (function walk(value, path) {
-            if (!value || typeof value !== 'object') return;
-            for (const [key, item] of Object.entries(value)) {
-              if (/found_by_code|release_times/.test(key)) found.push({ path: path + key, value: JSON.stringify(item).slice(0, 300) });
-              else walk(item, path + key + '.');
-            }
-          })(status, '');
-          out('receipt', { generated_at: status.generated_at || null, found });
+          const pattern = /League-?Man|Armatus|Metroid Ravenous|Heidi's Legacy|Tomb Raider: Legacy of Atlantis|Tag Force GX|Age of Calamity|Phantom Echoes|Persona 4 Revival/i;
+          const picked = (consoles.games || []).filter(game => pattern.test(`${game.display_name || ''} ${game.name_en || ''}`));
+          for (const game of picked)
+            out('console', { id: game.id, name: game.display_name || game.name_en, releases: (game.releases || []).filter(row => ['NS', 'NS2'].includes(row.platform)).map(row => ({
+              platform: row.platform, date: row.date, source: row.source, japan_date: row.japan_date || null })) });
 
           const browser = await chromium.launch();
           const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -80,43 +58,25 @@ jobs:
             await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
             await page.waitForTimeout(1500);
           }
-          const text = 'el => (el?.textContent || "").replace(/\\s+/g, " ").trim()';
 
-          await open('upcoming.html');
-          for (let i = 0; i < 40; i++) {
-            const more = page.locator('#loadMoreWrap:not([hidden]) #loadMore');
-            if (!(await more.count())) break;
-            await more.first().click();
-            await page.waitForTimeout(400);
-          }
-          out('upcoming', await page.evaluate(() => {
-            const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
-            const heading = document.querySelector('.list-group-heading');
-            const after = [];
-            for (let node = heading?.nextElementSibling; node && after.length < 6; node = node.nextElementSibling) after.push(text(node).slice(0, 180));
-            const before = text(heading?.previousElementSibling).slice(0, 120);
-            return { heading: text(heading), before, after };
-          }));
+          await open('index.html?view=calendar&month=2026-10');
+          out('calendar 2026-10 demos', await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
+            [...day.querySelectorAll('.day-game')].filter(game => /Demo/.test(game.textContent || ''))
+              .map(game => ({ day: (day.querySelector('a[href*="date="]')?.getAttribute('href') || '').replace(/^.*date=/, ''),
+                text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60) })))));
+          await open('date.html?date=2026-10-09');
+          out('date 2026-10-09', await page.evaluate(() => [...document.querySelectorAll('a[href*="appid=4418080"]')].map(a => (a.closest('article, li')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)).slice(0, 1)));
 
-          for (const month of ['2026-08', '2026-10']) {
-            await open(`index.html?view=calendar&month=${month}`);
-            out(`calendar ${month}`, await page.evaluate(() => [...document.querySelectorAll('.calendar-day')].flatMap(day =>
-              [...day.querySelectorAll('.day-game')].filter(game => /BREAKOUT BABY|False Echo|SKROLL/i.test(game.textContent || ''))
-                .map(game => ({ day: (day.querySelector('a[href*="date="]')?.getAttribute('href') || '').replace(/^.*date=/, ''),
-                  text: (game.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) })))));
-          }
-          await open('date.html?date=2026-10-18');
-          out('date 2026-10-18', await page.evaluate(() => [...document.querySelectorAll('a[href*="appid=4224290"]')].map(a => (a.closest('article, li, div')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160)).slice(0, 2)));
-
-          for (const appid of LISTED) {
-            await open(`game.html?appid=${appid}`);
-            out(`game ${appid}`, await page.evaluate(() => {
+          for (const game of picked.filter(game => /League-?Man|Armatus|Metroid Ravenous/i.test(`${game.display_name || ''} ${game.name_en || ''}`))) {
+            const release = (game.releases || []).find(row => ['NS', 'NS2'].includes(row.platform) && row.japan_date) || (game.releases || [])[0] || {};
+            await open(`game.html?igdb=${game.id.slice(5)}&date=${release.date || ''}`);
+            out(`game ${game.id}`, await page.evaluate(() => {
               const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
-              return { title: text(document.getElementById('gameTitle')),
+              return { url: location.search, title: text(document.getElementById('gameTitle')),
                 hero: [text(document.getElementById('gameHeroLabel')), text(document.getElementById('gameHeroDate')),
                   text(document.getElementById('gameHeroTime')), text(document.getElementById('gameHeroCountdown'))].join(' | '),
-                versions: [...document.querySelectorAll('#gameVersionRows tr[data-platform]')].map(tr => ({ platform: tr.dataset.platform, text: text(tr).slice(0, 160),
-                  links: [...tr.querySelectorAll('a')].map(a => `${text(a)} ${a.getAttribute('href')}`).slice(0, 4) })) };
+                versions: [...document.querySelectorAll('#gameVersionRows tr[data-platform]')].map(tr => ({ platform: tr.dataset.platform, text: text(tr).slice(0, 140),
+                  title: [...tr.querySelectorAll('[title]')].map(el => el.getAttribute('title')).join(' / ').slice(0, 160) })) };
             }));
           }
           out('errors', errors);
