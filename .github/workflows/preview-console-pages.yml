@@ -1,7 +1,11 @@
-name: Check the live site for Beetleball (read-only)
+name: Preview console release times (read-only)
 
-# A one-off check of the live site (2026-12-09): print Beetleball's release
-# fields from the published Steam list. Nothing is written anywhere.
+# A one-off check before merging the console release-time branches (2026-12-09):
+# rebuild the console list from the stored ledger with igdb-backend's
+# console-release-times code (no network, nothing published or written back),
+# then show it with the site's main code and with its console-release-times
+# code, and print every version whose day, time or label changes, plus the
+# NS/NS2 versions kept as before. This branch is deleted after.
 on:
   push:
     branches: ['preview/console-pages']
@@ -14,17 +18,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  preview:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v7
+        with:
+          path: self
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar-igdb-backend
+          ref: console-release-times
+          path: nintendo
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar
+          ref: console-release-times
+          path: site
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar
+          ref: main
+          path: site-main
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: nintendo/requirements*.txt
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Read the published Steam list
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r nintendo/requirements.txt
+      - name: Load the stored ledger (read only)
+        working-directory: nintendo
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -m scripts.load_state --output input/nintendo_master.json
+      - name: Rebuild the console list with the branch code (no network)
+        working-directory: nintendo
+        env:
+          PYTHONPATH: ${{ github.workspace }}/nintendo
+        run: python ../self/preview/rebuild.py
+      - name: What the site shows, before and after
         run: |
-          node --input-type=module -e "
-          const catalog = await (await fetch('https://danielet087.github.io/game-trend-radar/data/catalog.json')).json();
-          const row = (catalog.games || []).find(game => game.appid === 2776270);
-          console.log('LIVE release ' + JSON.stringify(row && Object.fromEntries(Object.entries(row).filter(([key]) => /release|store_date|date_/.test(key)))));
-          "
+          node self/preview/shown.mjs site-main nintendo/output/nintendo_upcoming.json > before.json
+          node self/preview/shown.mjs site nintendo/output/nintendo_upcoming.json > after.json
+          python self/preview/compare.py before.json after.json nintendo/output/lists.json
