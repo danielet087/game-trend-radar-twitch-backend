@@ -52,6 +52,11 @@ jobs:
           const refs = Array.isArray(references) ? references : references.games || references.references || [];
           out('reference', refs.filter(ref => ref && ref.appid === AID).map(ref => ({ appid: ref.appid, twitch: ref.twitch_game_ids })));
 
+          const index = await json('data/twitch_series/index.json');
+          const entry = index.games?.[TWITCH];
+          out('series', entry ? Object.fromEntries(['name', 'display_name', 'steam_appids', 'tracking_status', 'tracking_reason',
+            'peak_viewer_count', 'first_hour', 'last_hour', 'archive_eligible'].map(key => [key, entry[key]])) : { missing: true, generated_at: index.generated_at });
+
           const browser = await chromium.launch();
           const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
           const errors = [];
@@ -93,7 +98,10 @@ jobs:
             out(`twitch ${path}`, await page.evaluate(([aid, twitch]) => ({
               links: [...new Set([...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href'))
                 .filter(href => href.includes(`appid=${aid}`) || href.includes(`twitch=${twitch}`)))],
-              mentions: (document.body.innerText.match(/Beetleball/g) || []).length }), [AID, TWITCH]));
+              mentions: (document.body.innerText.match(/Beetleball/g) || []).length,
+              around: [...document.querySelectorAll('a, li, article, section, tr')].filter(el => /Beetleball/.test(el.textContent || '') && el.textContent.length < 400)
+                .slice(-2).map(el => ({ tag: el.tagName, href: el.getAttribute('href'), text: el.textContent.replace(/\s+/g, ' ').trim().slice(0, 160),
+                  links: [...el.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).slice(0, 4) })) }), [AID, TWITCH]));
           }
 
           await open(`game.html?twitch=${TWITCH}`);
