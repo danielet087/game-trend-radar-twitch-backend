@@ -1,4 +1,4 @@
-name: Check a few Japan eShop products (read-only)
+name: Check Call of Duty on the Japan eShop (read-only)
 
 # A one-off check before merging igdb-backend japan-eshop-code-search
 # (2026-12-09, ticket 日本eShop沒對到的版本查原因並補上): load the stored ledger,
