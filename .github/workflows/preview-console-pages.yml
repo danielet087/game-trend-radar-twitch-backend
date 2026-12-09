@@ -32,153 +32,73 @@ jobs:
         working-directory: work
         run: |
           cat > live_check.mjs <<'JS'
-          // Read-only check of the live site (2026-12-09): the 12/08 handoff tickets'
-          // done states. Prints LIVE <tag> <json> lines; writes nothing anywhere.
+          // Read-only check of the live site (2026-12-09, second pass): the Twitch card
+          // loads when it scrolls into view, so scroll to it and wait. Prints LIVE lines.
           import { chromium } from 'playwright';
 
           const BASE = 'https://danielet087.github.io/game-trend-radar/';
           const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
-          const json = async path => {
-            const response = await fetch(BASE + path, { cache: 'no-store' });
-            if (!response.ok) throw new Error(`${path} ${response.status}`);
-            return response.json();
-          };
-
           const browser = await chromium.launch();
-          const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-          const page = await context.newPage();
+          const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
           const errors = [];
           page.on('pageerror', error => errors.push(String(error).slice(0, 200)));
 
-          async function open(path, width = 1280) {
+          async function twitchCard(path, width = 1280) {
             await page.setViewportSize({ width, height: 900 });
             await page.goto(BASE + path, { waitUntil: 'domcontentloaded', timeout: 60000 });
             await page.waitForFunction(() => document.getElementById('gameTitle')?.textContent.trim(), null, { timeout: 30000 }).catch(() => {});
             await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-            await page.waitForTimeout(1200);
+            await page.locator('#gameTwitch').scrollIntoViewIfNeeded({ timeout: 10000 }).catch(() => {});
+            await page.waitForFunction(() => !/正在讀取/.test(document.getElementById('gameTwitchStatus')?.textContent || ''), null, { timeout: 30000 }).catch(() => {});
+            await page.waitForTimeout(500);
+            return page.evaluate(() => {
+              const visible = el => !!el && !el.closest('[hidden]') && el.getClientRects().length > 0;
+              const text = document.getElementById('gameTwitchText'), title = document.getElementById('gameTwitchTitle'),
+                status = document.getElementById('gameTwitchStatus'), card = document.getElementById('gameTwitch'),
+                followers = document.querySelector('.followers-intel');
+              const box = el => el.getBoundingClientRect();
+              return { url: location.href.replace(/^.*\//, ''), title: (document.getElementById('gameTitle')?.textContent || '').trim(),
+                textShown: visible(text), text: (text?.textContent || '').trim().slice(0, 70), status: (status?.textContent || '').trim(),
+                titleToStatus: visible(title) && visible(status) ? Math.round(box(status).top - box(title).bottom) : null,
+                cards: visible(card) && visible(followers) ? { top: [Math.round(box(followers).top), Math.round(box(card).top)],
+                  height: [Math.round(box(followers).height), Math.round(box(card).height)] } : null,
+                link: visible(document.getElementById('gameTwitchLink')) };
+            });
           }
 
-          const facts = () => page.evaluate(() => {
-            const visible = el => !!el && !el.closest('[hidden]') && el.getClientRects().length > 0;
-            const row = document.getElementById('descriptionSource');
-            let source = null;
-            if (visible(row)) {
-              const items = [...row.children].filter(visible).map(el => {
-                const range = document.createRange();
-                range.selectNodeContents(el);
-                const rect = [...range.getClientRects()].find(r => r.width && r.height);
-                const box = el.getBoundingClientRect();
-                return { tag: el.tagName.toLowerCase(), text: el.textContent.replace(/\s+/g, ' ').trim().slice(0, 24),
-                  textMid: rect ? Math.round((rect.top + rect.height / 2) * 10) / 10 : null,
-                  boxTop: Math.round(box.top), boxMid: Math.round((box.top + box.height / 2) * 10) / 10 };
-              });
-              // Items on the same visual line: their text middles should match.
-              const lines = [];
-              for (const item of items) {
-                const line = lines.find(l => Math.abs(l.mid - item.boxMid) < 12);
-                if (line) line.items.push(item); else lines.push({ mid: item.boxMid, items: [item] });
-              }
-              const spread = Math.max(0, ...lines.map(l => {
-                const mids = l.items.map(i => i.textMid).filter(v => v !== null);
-                return mids.length > 1 ? Math.max(...mids) - Math.min(...mids) : 0;
-              }));
-              source = { align: getComputedStyle(row).alignItems, lines: lines.length, spread: Math.round(spread * 10) / 10,
-                items: items.map(i => `${i.tag}:${i.text}@${i.textMid}`) };
+          for (const [tag, path] of [['guildrun', 'game.html?appid=3669200'], ['hazard-levels', 'game.html?appid=1374680'],
+            ['witcher3', 'game.html?appid=292030'], ['death-penalty', 'game.html?appid=4182430'], ['onimusha', 'game.html?appid=2638890'],
+            ['wardogs', 'game.html?appid=1867240']]) {
+            out(`TWITCH ${tag}`, await twitchCard(path));
+          }
+          out('TWITCH death-penalty phone', await twitchCard('game.html?appid=4182430', 390));
+
+          // A Steam game without a record.
+          const catalog = await (await fetch(BASE + 'data/catalog.json')).json();
+          for (const game of (catalog.games || []).slice(0, 40)) {
+            const card = await twitchCard(`game.html?appid=${game.appid}`);
+            if (/還沒有紀錄/.test(card.status)) {
+              out('TWITCH steam-none', card);
+              out('TWITCH steam-none phone', await twitchCard(`game.html?appid=${game.appid}`, 390));
+              break;
             }
-            const text = document.getElementById('gameTwitchText');
-            const twitch = { textShown: visible(text), text: (text?.textContent || '').trim().slice(0, 50),
-              status: (document.getElementById('gameTwitchStatus')?.textContent || '').trim().slice(0, 40) };
-            const card = document.getElementById('gameTwitch'), title = document.getElementById('gameTwitchTitle'),
-              status = document.getElementById('gameTwitchStatus');
-            if (visible(title) && visible(status)) {
-              twitch.titleToStatus = Math.round(status.getBoundingClientRect().top - title.getBoundingClientRect().bottom);
-            }
-            const followersCard = document.querySelector('.followers-intel');
-            if (visible(card) && visible(followersCard)) {
-              twitch.cardTops = [Math.round(followersCard.getBoundingClientRect().top), Math.round(card.getBoundingClientRect().top)];
-            }
-            const chart = document.getElementById('gameHeatChart');
-            const heat = { chart: visible(chart), caption: chart ? [...chart.querySelectorAll('figcaption')].map(el => el.textContent.trim()) : [],
-              afterChart: chart && visible(chart) ? Math.round(chart.closest('.game-heat-card').getBoundingClientRect().bottom - chart.getBoundingClientRect().bottom) : null };
-            const notes = [...document.querySelectorAll('.game-section-note')].filter(visible).map(el => el.textContent.trim()).filter(Boolean);
-            const growth = document.getElementById('gameGrowthLink');
-            const versions = [...document.querySelectorAll('#gameVersionRows tr')].map(tr => tr.textContent.replace(/\s+/g, ' ').trim().slice(0, 70));
-            return { url: location.href.replace(/^.*\//, ''), title: (document.getElementById('gameTitle')?.textContent || '').trim(),
-              description: visible(document.getElementById('gameDescription')) ? document.getElementById('gameDescription').textContent.trim().length : 0,
-              hero: visible(document.getElementById('gameHeroImage')), source, twitch, heat, notes, growth: visible(growth) ? growth.textContent.trim() : null, versions };
-          });
-
-          // 1. Pages named in the tickets.
-          const named = [
-            ['guildrun-redirect', 'game.html?twitch=415998825'],
-            ['hazard-levels', 'game.html?appid=1374680'],
-            ['witcher3', 'game.html?appid=292030'],
-            ['bombanana', 'game.html?appid=4656000'],
-            ['exterminauts-twitch', 'game.html?twitch=791047566'],
-            ['hitman-203140', 'game.html?appid=203140'],
-            ['hitman-1659040', 'game.html?appid=1659040'],
-          ];
-          for (const [tag, path] of named) {
-            try { await open(path); out(`PAGE ${tag}`, await facts()); } catch (error) { out(`PAGE ${tag}`, { error: String(error).slice(0, 200) }); }
           }
 
-          // 2. Steam games from the catalog: find each case the tickets name.
-          const catalog = await json('data/catalog.json').catch(() => null);
-          const appids = (catalog?.games || []).map(game => game.appid).filter(Boolean).slice(0, 45);
-          const found = {};
-          for (const appid of appids) {
-            if (found.english && found.chinese && found.noTwitch && found.withTwitch && found.chart) break;
-            try {
-              await open(`game.html?appid=${appid}`);
-              const f = await facts();
-              const sourceText = f.source?.items.join(' ') || '';
-              if (!found.english && /button:/.test(sourceText)) found.english = { appid, f };
-              if (!found.chinese && /繁中/.test(sourceText) && !/button:/.test(sourceText)) found.chinese = { appid, f };
-              if (!found.noTwitch && /還沒有紀錄/.test(f.twitch.status)) found.noTwitch = { appid, f };
-              if (!found.withTwitch && f.twitch.textShown && /最高觀看/.test(f.twitch.text)) found.withTwitch = { appid, f };
-              if (!found.chart && f.heat.chart) found.chart = { appid, f };
-            } catch (error) { out('SCAN error', { appid, error: String(error).slice(0, 120) }); }
-          }
-          for (const [tag, value] of Object.entries(found)) out(`FOUND ${tag}`, { appid: value.appid, ...value.f });
-          // Phone width for the alignment and Twitch card cases.
-          for (const tag of ['english', 'chinese', 'noTwitch']) {
-            if (!found[tag]) continue;
-            await open(`game.html?appid=${found[tag].appid}`, 390);
-            const f = await facts();
-            out(`PHONE ${tag}`, { appid: found[tag].appid, source: f.source, twitch: f.twitch });
-          }
-
-          // 3. Console games (IGDB pages) without a Twitch record.
-          const nintendo = await json('data/nintendo_upcoming.json').catch(() => null);
-          let consoles = 0;
-          for (const game of (nintendo?.games || []).slice(0, 25)) {
+          // Console games (IGDB pages): the first few without a Steam version and without a record.
+          const nintendo = await (await fetch(BASE + 'data/nintendo_upcoming.json')).json();
+          let shown = 0, tried = 0;
+          for (const game of nintendo.games || []) {
+            if (shown >= 2 || tried >= 20) break;
             const igdb = String(game.id || '').replace(/^igdb:/, ''), date = game.releases?.[0]?.date;
             if (!igdb || !date) continue;
-            await open(`game.html?igdb=${igdb}&date=${date}`);
-            const f = await facts();
-            if (!f.versions.some(row => /^Steam/.test(row)) && /還沒有紀錄/.test(f.twitch.status)) {
-              out('CONSOLE noTwitch', { igdb, name: game.name, ...f });
-              await open(`game.html?igdb=${igdb}&date=${date}`, 390);
-              const phone = await facts();
-              out('CONSOLE noTwitch phone', { igdb, twitch: phone.twitch });
-              consoles++;
-              if (consoles >= 1) break;
-            }
+            tried++;
+            const card = await twitchCard(`game.html?igdb=${igdb}&date=${date}`);
+            if (/還沒有紀錄/.test(card.status)) {
+              out('TWITCH console', { igdb, ...card });
+              out('TWITCH console phone', { igdb, ...(await twitchCard(`game.html?igdb=${igdb}&date=${date}`, 390)) });
+              shown++;
+            } else if (tried <= 3) out('TWITCH console other', { igdb, status: card.status, textShown: card.textShown });
           }
-
-          // 4. 開台選題: which games still link to the simple Twitch page.
-          await page.setViewportSize({ width: 1280, height: 900 });
-          await page.goto(BASE + 'stream-planning.html', { waitUntil: 'domcontentloaded', timeout: 60000 });
-          await page.waitForLoadState('networkidle', { timeout: 45000 }).catch(() => {});
-          await page.waitForTimeout(6000);
-          const plan = await page.evaluate(() => {
-            const links = [...document.querySelectorAll('a[href*="game.html"]')];
-            const pick = re => links.filter(a => re.test(a.getAttribute('href'))).map(a => ({ href: a.getAttribute('href'),
-              text: (a.closest('li, article, tr')?.querySelector('h3, h4, strong, .title, [class*="name"]')?.textContent || a.textContent).replace(/\s+/g, ' ').trim().slice(0, 40) }));
-            return { total: links.length, twitch: pick(/\?twitch=/), appid: pick(/\?appid=/).length, igdb: pick(/\?igdb=/).length,
-              targets: pick(/appid=(3669200|1374680|292030|4656000)\b/) };
-          });
-          out('PLAN', plan);
           out('ERRORS', errors.slice(0, 10));
           await browser.close();
           JS
