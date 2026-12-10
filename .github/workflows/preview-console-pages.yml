@@ -1,9 +1,9 @@
-name: Explore Nintendo's program ID links (read-only)
+name: Preview program ID matching (read-only)
 
-# A one-off check (2026-12-10, ticket 任天堂港日eShop程式ID對應): where the
-# eShop's /apps/<program ID> links lead, what the US eShop page calls the program
-# ID, and how the Hong Kong eShop shows a product it does not sell. Reads the
-# stored ledger; nothing is published or written back.
+# A one-off check before merging igdb-backend's eshop-program-id branch
+# (2026-12-10, ticket 任天堂港日eShop程式ID對應): collect twice with that branch's
+# code from the stored ledger (the go-live run and the same day's next one) and
+# print what changes for the NS/NS2 versions. Nothing is published or written back.
 on:
   push:
     branches: ['preview/console-pages']
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,22 +27,48 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: danielet087/game-trend-radar-igdb-backend
-          ref: main
+          ref: eshop-program-id
           path: nintendo
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Install dependencies
-        run: python -m pip install --disable-pip-version-check -q -r nintendo/requirements.txt
+      - name: Install dependencies and validate offline
+        working-directory: nintendo
+        env:
+          TURSO_DATABASE_URL: ''
+          TURSO_AUTH_TOKEN: ''
+        run: |
+          python -m pip install --disable-pip-version-check -q -r requirements-dev.txt
+          python -m pytest -q
       - name: Load the stored ledger (read only)
         working-directory: nintendo
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Explore the program ID links (read only)
+      - name: Collect with the branch code, first run (no publication)
+        working-directory: nintendo
+        env:
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+        run: |
+          start=$(date +%s)
+          python -m nintendo_backend.collect --output-dir output1 --existing input/nintendo_master.json
+          python -m nintendo_backend.exclusivity --output-dir output1
+          echo "PREVIEW first_run_seconds $(( $(date +%s) - start ))"
+      - name: Collect again the same day (no publication)
+        working-directory: nintendo
+        env:
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+        run: |
+          start=$(date +%s)
+          python -m nintendo_backend.collect --output-dir output2 --existing output1/nintendo_master.json
+          python -m nintendo_backend.exclusivity --output-dir output2
+          echo "PREVIEW second_run_seconds $(( $(date +%s) - start ))"
+      - name: Compare with the stored ledger
         working-directory: nintendo
         env:
           PYTHONPATH: ${{ github.workspace }}/nintendo
-        run: python -u ../self/preview/apps_explore.py
+        run: python -u ../self/preview/apps_preview.py input/nintendo_master.json output1 output2
