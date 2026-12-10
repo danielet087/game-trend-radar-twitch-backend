@@ -1,9 +1,9 @@
-name: Preview program ID matching (read-only)
+name: Check Wish Upon A Llama's console store links on the live site (read-only)
 
-# A one-off check before merging igdb-backend's eshop-program-id branch
-# (2026-12-10, ticket 任天堂港日eShop程式ID對應): collect twice with that branch's
-# code from the stored ledger (the go-live run and the same day's next one) and
-# print what changes for the NS/NS2 versions. Nothing is published or written back.
+# A one-off check of the live site (2026-12-10, ticket 主機商店頁補美國頁): the
+# console version rows of Wish Upon A Llama (Steam 2262630) and the store each
+# links to. Nothing is written anywhere. The program ID preview this branch ran
+# before is in its history (ea5998c).
 on:
   push:
     branches: ['preview/console-pages']
@@ -16,61 +16,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  preview:
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          path: self
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: danielet087/game-trend-radar-igdb-backend
-          ref: eshop-program-id
-          path: nintendo
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Install dependencies and validate offline
-        working-directory: nintendo
-        env:
-          TURSO_DATABASE_URL: ''
-          TURSO_AUTH_TOKEN: ''
+          node-version: '24'
+      - name: Install a headless browser
         run: |
-          python -m pip install --disable-pip-version-check -q -r requirements-dev.txt
-          python -m pytest -q
-      - name: Load the stored ledger (read only)
-        working-directory: nintendo
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-        run: python -m scripts.load_state --output input/nintendo_master.json
-      - name: Collect with the branch code, first run (no publication)
-        working-directory: nintendo
-        env:
-          PYTHONPATH: ${{ github.workspace }}/nintendo
-          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          mkdir -p work && cd work
+          npm init -y >/dev/null
+          npm i --no-save --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Open the live page
+        working-directory: work
         run: |
-          start=$(date +%s)
-          python -u ../self/preview/traced_collect.py --output-dir output1 --existing input/nintendo_master.json
-          python -m nintendo_backend.exclusivity --output-dir output1
-          echo "PREVIEW first_run_seconds $(( $(date +%s) - start ))"
-      - name: Collect again the same day (no publication)
-        working-directory: nintendo
-        env:
-          PYTHONPATH: ${{ github.workspace }}/nintendo
-          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
-        run: |
-          start=$(date +%s)
-          python -u ../self/preview/traced_collect.py --output-dir output2 --existing output1/nintendo_master.json
-          python -m nintendo_backend.exclusivity --output-dir output2
-          echo "PREVIEW second_run_seconds $(( $(date +%s) - start ))"
-      - name: Compare with the stored ledger
-        working-directory: nintendo
-        env:
-          PYTHONPATH: ${{ github.workspace }}/nintendo
-        run: python -u ../self/preview/apps_preview.py input/nintendo_master.json output1 output2
+          cat > live_check.mjs <<'JS'
+          // Read-only check of Wish Upon A Llama's console store links (2026-12-10). Prints LIVE lines.
+          import { chromium } from 'playwright';
+
+          const BASE = 'https://danielet087.github.io/game-trend-radar/';
+          const out = (tag, value) => console.log(`LIVE ${tag} ` + JSON.stringify(value));
+          const json = async path => { try { const r = await fetch(BASE + path + '?t=' + Date.now(), { cache: 'no-store' }); return r.ok ? r.json() : { status: r.status }; } catch (e) { return { error: String(e) }; } };
+
+          const consoles = await json('data/nintendo_upcoming.json');
+          out('generated_at', consoles.generated_at || consoles.status || consoles.error || null);
+          for (const game of (consoles.games || []).concat(consoles.undated_games || []).filter(game => /wish upon a llama/i.test(`${game.name} ${game.original_name || ''}`)))
+            out('console', { id: game.id, name: game.name, platform_urls: game.platform_urls || null, platform_prices: game.platform_prices || null,
+              releases: (game.releases || []).map(row => ({ platform: row.platform, date: row.date, source: row.source })) });
+
+          const browser = await chromium.launch();
+          const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+          const errors = [];
+          page.on('pageerror', error => errors.push(String(error).slice(0, 200)));
+          await page.goto(BASE + 'game.html?appid=2262630#gameVersions', { waitUntil: 'domcontentloaded', timeout: 60000 });
+          await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+          await page.waitForTimeout(2000);
+          out('game 2262630', await page.evaluate(() => {
+            const text = el => (el?.textContent || '').replace(/\s+/g, ' ').trim();
+            return { title: text(document.getElementById('gameTitle')),
+              versions: [...document.querySelectorAll('#gameVersionRows tr[data-platform]')].map(tr => ({ platform: tr.dataset.platform, text: text(tr).slice(0, 200),
+                links: [...tr.querySelectorAll('a')].map(a => `${text(a)} ${a.getAttribute('href')}`).slice(0, 4) })) };
+          }));
+          out('errors', errors);
+          await browser.close();
+          JS
+          node live_check.mjs
