@@ -1,7 +1,9 @@
-name: Compare the Steam backend's Git data files with the database (read-only)
+name: Explore Nintendo's program ID links (read-only)
 
-# A one-off check (2026-12-10): before the Steam backend's 34 data files leave
-# Git, compare them with its database source. Nothing is published or written.
+# A one-off check (2026-12-10, ticket 任天堂港日eShop程式ID對應): where the
+# eShop's /apps/<program ID> links lead, what the US eShop page calls the program
+# ID, and how the Hong Kong eShop shows a product it does not sell. Reads the
+# stored ledger; nothing is published or written back.
 on:
   push:
     branches: ['preview/console-pages']
@@ -16,11 +18,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-      RADAR_DATABASE_PRIMARY: '1'
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,16 +26,23 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          repository: danielet087/game-trend-radar-backend
+          repository: danielet087/game-trend-radar-igdb-backend
           ref: main
-          path: steam
+          path: nintendo
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - name: Install the storage core
-        working-directory: steam
-        run: python -m pip install --disable-pip-version-check -q -r requirements.txt
-      - name: Compare Git files with the database source
-        working-directory: steam
-        run: PYTHONPATH=. python -u ../self/preview/backend_git_files_check.py
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -q -r nintendo/requirements.txt
+      - name: Load the stored ledger (read only)
+        working-directory: nintendo
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -m scripts.load_state --output input/nintendo_master.json
+      - name: Explore the program ID links (read only)
+        working-directory: nintendo
+        env:
+          PYTHONPATH: ${{ github.workspace }}/nintendo
+        run: python -u ../self/preview/apps_explore.py
