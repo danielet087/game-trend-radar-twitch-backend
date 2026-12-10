@@ -106,6 +106,15 @@ for nsuid, field, note in (("70010000131073", "hk", "掘地求財：土給得 NS
                            ("70010000138856", "hk", "深巖銀河：倖存者 NS2: TW search link")):
     emit("case", {"note": note, "nsuid": nsuid, "rows": find_product(nsuid, field)})
 
+# The bound products Hong Kong's eShop does not sell (their page answered 404).
+for key, row in sorted(after.items()):
+    pages = (row.get(nintendo_apps.FIELD) or {}).get("pages") or {}
+    for code in ("NS", "NS2"):
+        product = ((row.get(official_store.FIELD) or {}).get(code) or {}).get("product") or {}
+        if product and (pages.get(product["nsuid"]) or {}).get("sold") is False:
+            emit("not_sold_in_hong_kong", {"game": name(row), "id": key, "platform": code, "nsuid": product["nsuid"],
+                                           "shown": key in shown, "url": facts(row, code)["url"]})
+
 # The seven Asian versions: their product unchanged, and their software codes
 # (the US page's, Nintendo Taiwan's) by the first four characters.
 search = NintendoTaiwanSearchClient().fetch()
