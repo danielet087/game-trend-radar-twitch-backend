@@ -50,21 +50,23 @@ jobs:
       - name: Collect with the branch code, first run (no publication)
         working-directory: nintendo
         env:
+          PYTHONPATH: ${{ github.workspace }}/nintendo
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
         run: |
           start=$(date +%s)
-          python -m nintendo_backend.collect --output-dir output1 --existing input/nintendo_master.json
+          python -u ../self/preview/traced_collect.py --output-dir output1 --existing input/nintendo_master.json
           python -m nintendo_backend.exclusivity --output-dir output1
           echo "PREVIEW first_run_seconds $(( $(date +%s) - start ))"
       - name: Collect again the same day (no publication)
         working-directory: nintendo
         env:
+          PYTHONPATH: ${{ github.workspace }}/nintendo
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
         run: |
           start=$(date +%s)
-          python -m nintendo_backend.collect --output-dir output2 --existing output1/nintendo_master.json
+          python -u ../self/preview/traced_collect.py --output-dir output2 --existing output1/nintendo_master.json
           python -m nintendo_backend.exclusivity --output-dir output2
           echo "PREVIEW second_run_seconds $(( $(date +%s) - start ))"
       - name: Compare with the stored ledger
