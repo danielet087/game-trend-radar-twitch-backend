@@ -1,8 +1,7 @@
-name: Compare earlier console receipts from the database (read-only)
+name: Compare the Steam backend's Git data files with the database (read-only)
 
-# A one-off check (2026-12-10): the 08:30 console collection after
-# igdb-backend#54 (Japan eShop by software code). Reads the site's source in the
-# database; nothing is published or written back.
+# A one-off check (2026-12-10): before the Steam backend's 34 data files leave
+# Git, compare them with its database source. Nothing is published or written.
 on:
   push:
     branches: ['preview/console-pages']
@@ -39,6 +38,6 @@ jobs:
       - name: Install the storage core
         working-directory: steam
         run: python -m pip install --disable-pip-version-check -q -r requirements.txt
-      - name: Read the receipt and rows
+      - name: Compare Git files with the database source
         working-directory: steam
-        run: PYTHONPATH=. python -u ../self/preview/refresh_receipt_history.py
+        run: PYTHONPATH=. python -u ../self/preview/backend_git_files_check.py
