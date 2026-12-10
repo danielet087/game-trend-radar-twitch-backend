@@ -105,6 +105,13 @@ for nsuid, field, note in (("70010000131073", "hk", "掘地求財：土給得 NS
                            ("70010000122851", "hk", "深巖銀河：倖存者 NS: TW search link"),
                            ("70010000138856", "hk", "深巖銀河：倖存者 NS2: TW search link")):
     emit("case", {"note": note, "nsuid": nsuid, "rows": find_product(nsuid, field)})
+# Call of Duty: Modern Warfare 4's Switch 2 page leads to the free Call of Duty app, no longer
+# sold in Hong Kong (70010000103440): not used, the US page stays.
+emit("case", {"note": "Call of Duty MW4 NS2: not the ended app", "nsuid": "70010000103440",
+              "rows": find_product("70010000103440", "hk"),
+              "versions": {label: facts(games["igdb:403310"], "NS2") for label, games in (("before", stored),
+                                                                                        ("after", after))
+                           if "igdb:403310" in games}})
 
 # The bound products Hong Kong's eShop does not sell (their page answered 404).
 for key, row in sorted(after.items()):
