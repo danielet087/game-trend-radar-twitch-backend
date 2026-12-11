@@ -1,9 +1,9 @@
-name: Read today's console receipt from the database (read-only)
+name: Check the console data after igdb-backend#55 (read-only)
 
-# A one-off check (2026-12-11): the 08:30 console collection's Japan eShop
-# lookups (how many the request budget stopped). Reads the site's source and the
-# IGDB ledger in the database; nothing is published or written back. The program
-# ID preview this branch ran before is in its history (ea5998c).
+# A one-off check (2026-12-11): the receipt of the manual console collection
+# after igdb-backend#55 (program ID matching) from the database, and the live
+# site's console store links for a few versions it changes. Nothing is written
+# anywhere. The program ID preview this branch ran before is in its history (ea5998c).
 on:
   push:
     branches: ['preview/console-pages']
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  preview:
+  receipt:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -42,4 +42,24 @@ jobs:
         run: python -m pip install --disable-pip-version-check -q -r requirements.txt
       - name: Read the receipt and rows
         working-directory: steam
-        run: PYTHONPATH=. python -u ../self/preview/refresh_receipt_check.py
+        run: PYTHONPATH=. python -u ../self/preview/after_merge_receipt.py
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: self
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Install a headless browser
+        run: |
+          mkdir -p work && cd work
+          npm init -y >/dev/null
+          npm i --no-save --no-audit --no-fund playwright@1.58.2
+          npx playwright install --with-deps chromium
+      - name: Open the live pages
+        working-directory: work
+        run: cp ../self/preview/after_merge_live.mjs . && node after_merge_live.mjs
