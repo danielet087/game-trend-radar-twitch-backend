@@ -1,9 +1,9 @@
-name: Check the console data after igdb-backend#55 (read-only)
+name: Read Exterminauts' Twitch intake state (read-only)
 
-# A one-off check (2026-12-11): the receipt of the manual console collection
-# after igdb-backend#55 (program ID matching) from the database, and the live
-# site's console store links for a few versions it changes. Nothing is written
-# anywhere. The program ID preview this branch ran before is in its history (ea5998c).
+# A one-off check (2026-12-16, the owner chose it): is Exterminauts (Steam
+# 4039200) still rechecked once a day after Twitch stopped tracking it on
+# 12/14? Reads the Steam backend's source in the database; nothing is written
+# anywhere. The #55 check this branch ran before is in its history (43084c6).
 on:
   push:
     branches: ['preview/console-pages']
@@ -12,11 +12,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: nintendo-catalog-preview
+  group: radar-readonly-preview
   cancel-in-progress: true
 
 jobs:
-  receipt:
+  intake:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -40,26 +40,6 @@ jobs:
       - name: Install the storage core
         working-directory: steam
         run: python -m pip install --disable-pip-version-check -q -r requirements.txt
-      - name: Read the receipt and rows
+      - name: Read the intake state
         working-directory: steam
-        run: PYTHONPATH=. python -u ../self/preview/after_merge_receipt.py
-  live:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: self
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-      - name: Install a headless browser
-        run: |
-          mkdir -p work && cd work
-          npm init -y >/dev/null
-          npm i --no-save --no-audit --no-fund playwright@1.58.2
-          npx playwright install --with-deps chromium
-      - name: Open the live pages
-        working-directory: work
-        run: cp ../self/preview/after_merge_live.mjs . && node after_merge_live.mjs
+        run: PYTHONPATH=. python -u ../self/preview/intake_state_exterminauts.py
