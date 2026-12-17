@@ -19,13 +19,14 @@ export default {
 };
 `;
 
-async function withRuntime(receiptStatus, callback, dispatchAnswer = () => new Response(null, { status: 204 })) {
+async function withRuntime(receiptStatus, callback, dispatchAnswer = () => new Response(null, { status: 204 }), extra = {}) {
   const requests = [];
   const runtime = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: testSource,
     compatibilityDate: '2026-09-29',
-    bindings: { GITHUB_ACTIONS_TOKEN: 'runtime-test-token-not-a-real-secret' },
+    bindings: { GITHUB_ACTIONS_TOKEN: 'runtime-test-token-not-a-real-secret', ...extra.bindings },
+    ...(extra.serviceBindings ? { serviceBindings: extra.serviceBindings } : {}),
     outboundService: async (request) => {
       const url = new URL(request.url);
       const record = { method: request.method, url: request.url, authorization: request.headers.get('Authorization') };
@@ -83,4 +84,31 @@ test('production helper records the run GitHub reports for a dispatch through wo
     assert.equal(result.run_id, 987654321);
     assert.equal(requests.filter((request) => request.method === 'POST').length, 1);
   }, () => Response.json({ workflow_run_id: 987654321, run_url: 'https://api.github.com/x', html_url: 'https://github.com/x' }));
+});
+
+test('RECEIPT_SOURCE=site reads the receipt through the SITE Service Binding in workerd', async () => {
+  const site = [];
+  const serviceBindings = { SITE: async (request) => {
+    site.push({ url: request.url, authorization: request.headers.get('Authorization') });
+    return new Response('not found', { status: 404 });
+  } };
+  await withRuntime(404, async (runtime, requests) => {
+    const result = await (await runtime.dispatchFetch('http://fixture.local/check')).json();
+    assert.equal(result.action, 'dispatch');
+    assert.equal(site.length, 1);
+    assert.equal(new URL(site[0].url).pathname, '/game-trend-radar/data/twitch_collection_status.json');
+    assert.equal(site[0].authorization, null);
+    // github.io is not asked; GitHub API calls still go out as before.
+    assert.ok(!requests.some((request) => new URL(request.url).hostname === 'danielet087.github.io'));
+    assert.equal(requests.filter((request) => request.method === 'POST').length, 1);
+  }, undefined, { bindings: { RECEIPT_SOURCE: 'site' }, serviceBindings });
+});
+
+test('a redirect from the site binding is refused in workerd', async () => {
+  const serviceBindings = { SITE: async () => new Response(null, { status: 302, headers: { Location: 'https://fixture.invalid/x' } }) };
+  await withRuntime(404, async (runtime, requests) => {
+    const result = await (await runtime.dispatchFetch('http://fixture.local/check')).json();
+    assert.equal(result.code, 'receipt_redirect_rejected');
+    assert.equal(requests.length, 0);
+  }, undefined, { bindings: { RECEIPT_SOURCE: 'site' }, serviceBindings });
 });

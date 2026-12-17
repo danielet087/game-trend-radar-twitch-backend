@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { catchupRetry, checkScheduledJobs, pagesRetry, probeSchedulerPermissions, recordDecisions, scheduledJobs, SCHEDULE_JOBS,
+import worker, { catchupRetry, checkScheduledJobs, hourlyRetry, pagesRetry, probeSchedulerPermissions, recordDecisions, scheduledJobs, SCHEDULE_JOBS,
   tokenExpiryTimestamp, twitchRetry } from "../src/worker.mjs";
 
 const ENV = { GITHUB_ACTIONS_TOKEN: "offline-fixture-only",
@@ -64,9 +64,10 @@ function fixture({ runs = [], active = {}, activeWorkflows = {}, jobs = [], bloc
 
 // The other jobs' tests see only their own tick; Twitch's :15/:30, Followers'
 // :15 and the deploy's :45 recoveries have their own tests.
-function check(api, when, env = ENV, scheduled = when, retryTwitch = false, retryCatchup = false, retryPages = false) {
+function check(api, when, env = ENV, scheduled = when, retryTwitch = false, retryCatchup = false, retryPages = false,
+  retryHourly = false) {
   return checkScheduledJobs(env, { now: epoch(when), scheduledTime: epoch(scheduled), fetchImpl: api.fetchImpl,
-    retryTwitch, retryCatchup, retryPages });
+    retryTwitch, retryCatchup, retryPages, retryHourly });
 }
 
 test("Taiwan midnight, year boundaries and daily times produce exact UTC minute slots", () => {
@@ -877,7 +878,10 @@ test("the deploy is checked again at :45 under its own slot, after the :30 tick"
   const api = fixture();
   const results = await checkScheduledJobs(onlyJob("frontend_pages"), { now: epoch("2026-12-04T20:45:00+08:00"),
     scheduledTime: epoch("2026-12-04T20:45:00+08:00"), fetchImpl: api.fetchImpl });
-  assert.deepEqual(results.map((item) => [item.job_id, item.retry]), [["frontend_pages", true]]);
+  // :45 also rechecks the :17 insights and watchdog (staged here).
+  assert.deepEqual(results.map((item) => [item.job_id, item.retry, item.reason]),
+    [["frontend_pages", true, "no_deploy_since_slot"], ["frontend_insights", undefined, "job_staged"],
+      ["frontend_watchdog", undefined, "job_staged"]]);
 });
 
 test("a :45 check deploys the hour whose :30 tick started nothing, or whose deploy failed", async () => {
@@ -993,4 +997,60 @@ test("the scheduled handler records its decisions, and a failed record changes n
   } finally {
     Object.assign(console, quiet);
   }
+});
+
+// The :17 insights and watchdog recovery at :45 (2026-12-09 00:17 Taipei dispatched no insights).
+const hourlyAt = async (api, when, id, scheduled = when) =>
+  (await check(api, when, onlyJob(id), scheduled, false, false, false, true)).filter((item) => item.job_id === id);
+const insight = (id, created, overrides = {}) => ({ id, status: "completed", conclusion: "success", run_attempt: 1,
+  display_title: `Radar insights | slot=${iso(created.replace(/:\d\d:\d\d\+/, ":17:00+"))} | source=cloudflare`,
+  created_at: iso(created), updated_at: iso(created), ...overrides });
+
+test("insights and the watchdog are checked again at :45 under its own slot", () => {
+  for (const [when, due] of [["2026-12-04T20:45:00+08:00", true], ["2026-12-04T20:17:00+08:00", false],
+    ["2026-12-04T20:30:00+08:00", false]]) {
+    assert.deepEqual(hourlyRetry(epoch(when)), due ? ["frontend_insights", "frontend_watchdog"]
+      .map((job_id) => ({ job_id, target_slot: iso(when), retry: true })) : []);
+  }
+});
+
+test("a :45 check dispatches a :17 job once when its tick started nothing", async () => {
+  const none = fixture();
+  assert.deepEqual(await hourlyAt(none, "2026-12-05T20:45:00+08:00", "frontend_insights"), [{ job_id: "frontend_insights",
+    target_slot: "2026-12-05T12:45:00Z", retry: true, action: "dispatch", reason: "no_run_since_slot" }]);
+  assert.equal(none.posts().length, 1);
+  assert.equal(none.posts()[0].url.pathname, "/repos/danielet087/game-trend-radar/actions/workflows/radar-insights.yml/dispatches");
+  assert.deepEqual(JSON.parse(none.posts()[0].options.body), { ref: "main",
+    inputs: { target_slot: "2026-12-05T12:45:00Z", trigger_source: "cloudflare" }, return_run_details: true });
+  // The watchdog still reports the scheduler token's expiry.
+  const watchdog = fixture({ tokenExpiration: "2027-03-01 00:00:00 UTC" });
+  assert.equal((await hourlyAt(watchdog, "2026-12-05T20:45:00+08:00", "frontend_watchdog"))[0].action, "dispatch");
+  assert.deepEqual(JSON.parse(watchdog.posts()[0].options.body).inputs, { scheduler_token_expires_at: "2027-03-01T00:00:00Z",
+    target_slot: "2026-12-05T12:45:00Z", trigger_source: "cloudflare" });
+  // A run from before :17 (the last hour's) does not count.
+  const old = fixture({ runs: [insight(1, "2026-12-06T19:17:10+08:00")] });
+  assert.equal((await hourlyAt(old, "2026-12-06T20:45:00+08:00", "frontend_insights"))[0].reason, "no_run_since_slot");
+});
+
+test("a :45 check starts nothing after a :17 run of any result, while one runs, or a second time", async () => {
+  for (const conclusion of ["success", "failure"]) {
+    const done = fixture({ runs: [insight(2, "2026-12-07T20:17:10+08:00", { conclusion })] });
+    assert.deepEqual(await hourlyAt(done, "2026-12-07T20:45:00+08:00", "frontend_insights"), [{ job_id: "frontend_insights",
+      target_slot: "2026-12-07T12:45:00Z", retry: true, action: "skip", reason: "dispatched_since_slot", run_id: 2 }]);
+    assert.equal(done.posts().length, 0);
+  }
+  const busy = fixture({ activeWorkflows: { "radar-watchdog.yml": { in_progress: [insight(3, "2026-12-08T20:44:00+08:00",
+    { status: "in_progress", conclusion: null })] } } });
+  assert.deepEqual((await hourlyAt(busy, "2026-12-08T20:45:00+08:00", "frontend_watchdog")).map((item) => [item.action, item.reason]),
+    [["wait", "workflow_active"]]);
+  assert.equal(busy.posts().length, 0);
+  const twice = fixture();
+  assert.equal((await hourlyAt(twice, "2026-12-09T20:45:00+08:00", "frontend_insights"))[0].action, "dispatch");
+  assert.equal((await hourlyAt(twice, "2026-12-09T20:46:00+08:00", "frontend_insights", "2026-12-09T20:45:00+08:00"))[0].reason,
+    "slot_dispatch_attempted");
+  assert.equal(twice.posts().length, 1);
+  const late = fixture();
+  assert.equal((await hourlyAt(late, "2026-12-10T21:01:00+08:00", "frontend_insights", "2026-12-10T20:45:00+08:00"))[0].reason,
+    "stale_cron_delivery");
+  assert.equal(late.posts().length, 0);
 });

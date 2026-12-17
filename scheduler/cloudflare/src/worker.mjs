@@ -10,6 +10,10 @@ const COOLDOWN_MS = 10 * 60_000;
 const FIRST_MINUTE = 5;
 const CLOCK_TOLERANCE_MS = 120_000;
 
+const RECEIPT_SOURCES = ["github", "site"];
+// A Service Binding ignores the host; this one only names the site in logs.
+const SITE_HOST = "radar.gametrend.workers.dev";
+
 class WatchdogError extends Error {
   constructor(code) {
     super(code);
@@ -40,13 +44,16 @@ function config(env) {
   const workflow = env.GITHUB_WORKFLOW_ID || "369223512";
   const branch = env.GITHUB_BRANCH || "main";
   const token = env.GITHUB_ACTIONS_TOKEN;
+  // Where the Twitch receipt is read: "github" (github.io, the default) or
+  // "site" (the site's own Worker through the SITE Service Binding).
+  const receiptSource = env.RECEIPT_SOURCE || "github";
   // Hosts are fixed; neither configuration nor API pagination can redirect the secret.
   if (![owner, repo, frontendRepo].every((value) => /^[A-Za-z0-9_.-]+$/.test(value)) ||
       !/^\d+$/.test(workflow) || !/^[A-Za-z0-9_./-]+$/.test(branch) ||
-      typeof token !== "string" || !token.trim()) {
+      typeof token !== "string" || !token.trim() || !RECEIPT_SOURCES.includes(receiptSource)) {
     throw new WatchdogError("invalid_configuration");
   }
-  return { owner, repo, frontendRepo, workflow, branch, token };
+  return { owner, repo, frontendRepo, workflow, branch, token, receiptSource, site: env.SITE };
 }
 
 async function request(fetchImpl, url, options, label, allowMissing = false) {
@@ -163,11 +170,18 @@ async function fetchRuns(fetchImpl, settings, query) {
 // site can hold only an earlier hour, which still decides correctly; the Twitch
 // workflow's own guard reads the database and skips an hour already collected.
 // The site must not redirect (a custom domain would): redirects are refused.
+// RECEIPT_SOURCE=site reads the same file from the site's own Worker through
+// the SITE Service Binding (Cloudflare's way for one account's Workers to talk;
+// no public request), with the same redirect, size and content checks.
 async function readReceipt(fetchImpl, settings, now) {
-  const url = new URL(`https://${settings.owner}.github.io/${settings.frontendRepo}/data/twitch_collection_status.json`);
+  const viaSite = settings.receiptSource === "site";
+  if (viaSite && typeof settings.site?.fetch !== "function") throw new WatchdogError("receipt_site_binding_missing");
+  const host = viaSite ? SITE_HOST : `${settings.owner}.github.io`;
+  const url = new URL(`https://${host}/${settings.frontendRepo}/data/twitch_collection_status.json`);
   url.searchParams.set("watchdog", String(now));
-  // This public request deliberately has no Authorization header.
-  const response = await request(fetchImpl, url, { headers: { Accept: "application/json", "Cache-Control": "no-cache" } }, "receipt", true);
+  const read = viaSite ? (target, options) => settings.site.fetch(target, options) : fetchImpl;
+  // This request deliberately has no Authorization header.
+  const response = await request(read, url, { headers: { Accept: "application/json", "Cache-Control": "no-cache" } }, "receipt", true);
   if (response === null) return null;
   const receipt = await readJson(response, "receipt");
   if (!receipt || receipt.schema_version !== 1 || typeof receipt.collection_complete !== "boolean") {
@@ -397,6 +411,17 @@ export function pagesRetry(time) {
     ? [{ job_id: "frontend_pages", target_slot: minuteSlot(epoch), retry: true }] : [];
 }
 
+// The :17 insights and watchdog are checked again at :45 too (2026-12-09
+// 00:17 Taipei dispatched no insights). Only a :17 that started nothing is
+// recovered, once, under its own :45 slot; a failed run is left to its alerts.
+const HOURLY_RETRY_JOBS = Object.freeze(["frontend_insights", "frontend_watchdog"]);
+
+export function hourlyRetry(time) {
+  const epoch = clockEpoch(time);
+  return new Date(epoch).getUTCMinutes() === PAGES_RETRY_MINUTE
+    ? HOURLY_RETRY_JOBS.map((job_id) => ({ job_id, target_slot: minuteSlot(epoch), retry: true })) : [];
+}
+
 export function scheduledJobs(time) {
   const epoch = clockEpoch(time);
   const minute = new Date(epoch).getUTCMinutes();
@@ -619,11 +644,43 @@ async function checkPagesRecovery(job, settings, slot, fetchImpl, now) {
   }
 }
 
-// retryTwitch / retryCatchup / retryPages: the :15/:30 Twitch, :15 Followers
-// and :45 deploy recoveries (on in production; the tests of the other jobs
-// leave them out so they see only their own tick).
+// The :45 recovery of a :17 job dispatches once when nothing was created
+// since this hour's :17 (any result counts: the tick did dispatch) and no run
+// is queued or running.
+async function checkMissedDispatch(job, settings, slot, fetchImpl, now) {
+  const base = { job_id: job.id, target_slot: slot, retry: true };
+  const due = timestamp(slot) - (PAGES_RETRY_MINUTE - job.minute) * 60_000;
+  const key = `${job.id}:${slot}`;
+  if (attemptedSlots.has(key)) return { ...base, action: "wait", reason: "slot_dispatch_attempted" };
+  if (inflightJobs.has(job.id)) return { ...base, action: "wait", reason: "controller_check_active" };
+  inflightJobs.add(job.id);
+  try {
+    const jobSettings = settingsForJob(settings, job);
+    const active = await activeRun(fetchImpl, jobSettings);
+    if (active) return { ...base, action: "wait", reason: "workflow_active", run_id: active.id };
+    const runs = await recentRuns(fetchImpl, jobSettings, slot);
+    const justStarted = runs.find((run) => run.status !== "completed");
+    if (justStarted) return { ...base, action: "wait", reason: "workflow_active", run_id: justStarted.id };
+    const sinceDue = runs.find((run) => timestamp(run.created_at) >= due);
+    if (sinceDue) return { ...base, action: "skip", reason: "dispatched_since_slot", run_id: sinceDue.id };
+    const reported = job.reportsSchedulerToken
+      ? { scheduler_token_expires_at: await schedulerTokenExpiry(fetchImpl, jobSettings) } : {};
+    attemptedSlots.set(key, now);
+    const created = await dispatchWorkflow(fetchImpl, jobSettings, "main",
+      { ...reported, target_slot: slot, trigger_source: "cloudflare" });
+    return { ...base, action: "dispatch", reason: "no_run_since_slot", ...created };
+  } finally {
+    inflightJobs.delete(job.id);
+  }
+}
+
+// retryTwitch / retryCatchup / retryPages / retryHourly: the :15/:30 Twitch,
+// :15 Followers, :45 deploy and :45 insights/watchdog recoveries (on in
+// production; the tests of the other jobs leave them out so they see only
+// their own tick).
 export async function checkScheduledJobs(env, {
   now = Date.now(), scheduledTime = now, fetchImpl = fetch, retryTwitch = true, retryCatchup = true, retryPages = true,
+  retryHourly = true,
 } = {}) {
   const epoch = clockEpoch(now);
   const scheduledEpoch = clockEpoch(scheduledTime);
@@ -635,7 +692,8 @@ export async function checkScheduledJobs(env, {
   // late. Hourly observations cannot cross an hour; daily tasks cannot cross
   // their Taiwan date. Preserve the original due instant in workflow inputs.
   const due = [...scheduledJobs(scheduledEpoch), ...(retryTwitch ? twitchRetry(scheduledEpoch) : []),
-    ...(retryCatchup ? catchupRetry(scheduledEpoch) : []), ...(retryPages ? pagesRetry(scheduledEpoch) : [])];
+    ...(retryCatchup ? catchupRetry(scheduledEpoch) : []), ...(retryPages ? pagesRetry(scheduledEpoch) : []),
+    ...(retryHourly ? hourlyRetry(scheduledEpoch) : [])];
   if (!due.length) return [{ action: "skip", reason: "no_job_due" }];
   const enabled = enabledJobIds(env);
   let settings;
@@ -659,6 +717,9 @@ export async function checkScheduledJobs(env, {
       }
       const job = SCHEDULE_JOBS.find((item) => item.id === job_id);
       if (job_id === "frontend_pages" && retry === true) return await checkPagesRecovery(job, settings, target_slot, fetchImpl, epoch);
+      if (HOURLY_RETRY_JOBS.includes(job_id) && retry === true) {
+        return await checkMissedDispatch(job, settings, target_slot, fetchImpl, epoch);
+      }
       const result = await checkAdditionalJob(job, settings, target_slot, fetchImpl, epoch, retry === true);
       return retry ? { ...result, retry: true } : result;
     } catch (error) {

@@ -281,3 +281,51 @@ test("missing secret or unexpected repository configuration fails before network
   await assert.rejects(checkAndDispatch({ ...ENV, GITHUB_OWNER: "evil.example/a" }, { now: NOW, fetchImpl: api.fetchImpl }), /invalid_configuration/);
   assert.equal(api.requests.length, 0);
 });
+
+// RECEIPT_SOURCE=site: the receipt comes from the site's own Worker through
+// the SITE Service Binding, with the same checks; github stays the default.
+function siteBinding(answer) {
+  const calls = [];
+  return { calls, fetch: async (input, options = {}) => {
+    calls.push({ url: new URL(input), options });
+    return answer();
+  } };
+}
+
+test("the receipt is read through the site binding only when RECEIPT_SOURCE is site", async () => {
+  const site = siteBinding(() => json(receipt()));
+  const api = mockApi();
+  const result = await checkAndDispatch({ ...ENV, RECEIPT_SOURCE: "site", SITE: site }, { fetchImpl: api.fetchImpl, now: NOW });
+  assert.equal(result.reason, "already_published");
+  assert.equal(api.requests.length, 0, "github.io is not read");
+  assert.equal(site.calls.length, 1);
+  const [{ url, options }] = site.calls;
+  assert.equal(url.pathname, "/game-trend-radar/data/twitch_collection_status.json");
+  assert.ok(url.searchParams.has("watchdog"));
+  assert.equal(options.redirect, "manual");
+  assert.equal(options.headers.Authorization, undefined);
+  // Default and explicit github keep reading github.io even with a binding.
+  for (const env of [{ ...ENV, SITE: site }, { ...ENV, RECEIPT_SOURCE: "github", SITE: site }]) {
+    const github = mockApi({ published: receipt() });
+    assert.equal((await checkAndDispatch(env, { fetchImpl: github.fetchImpl, now: NOW })).reason, "already_published");
+    assert.equal(github.requests[0].url.hostname, "danielet087.github.io");
+  }
+  assert.equal(site.calls.length, 1);
+});
+
+test("the site receipt path keeps refusing redirects, bad content and a missing binding", async () => {
+  const redirect = siteBinding(() => new Response(null, { status: 302, headers: { Location: "https://elsewhere.invalid/" } }));
+  await assert.rejects(checkAndDispatch({ ...ENV, RECEIPT_SOURCE: "site", SITE: redirect }, { fetchImpl: mockApi().fetchImpl, now: NOW }),
+    /receipt_redirect_rejected/);
+  const bad = siteBinding(() => json(receipt({ schema_version: 2 })));
+  await assert.rejects(checkAndDispatch({ ...ENV, RECEIPT_SOURCE: "site", SITE: bad }, { fetchImpl: mockApi().fetchImpl, now: NOW }),
+    /receipt_invalid_shape/);
+  await assert.rejects(checkAndDispatch({ ...ENV, RECEIPT_SOURCE: "site" }, { fetchImpl: mockApi().fetchImpl, now: NOW }),
+    /receipt_site_binding_missing/);
+  await assert.rejects(checkAndDispatch({ ...ENV, RECEIPT_SOURCE: "pages" }, { fetchImpl: mockApi().fetchImpl, now: NOW }),
+    /invalid_configuration/);
+  // A missing receipt on the site still bootstraps this hour's collection.
+  const missing = siteBinding(() => new Response("not found", { status: 404 }));
+  const api = mockApi();
+  assert.equal((await checkAndDispatch({ ...ENV, RECEIPT_SOURCE: "site", SITE: missing }, { fetchImpl: api.fetchImpl, now: NOW })).action, "dispatch");
+});
