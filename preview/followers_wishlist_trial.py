@@ -19,7 +19,7 @@ subprocess.run([sys.executable, "-m", "radar_core.storage.primary", "hydrate", "
 now = datetime.now(timezone.utc)
 session = requests.Session()
 session.headers["User-Agent"] = "GameTrendRadarWishlistRank/1.0"
-ids = job.fetch_appids(session, interval=1.5)
+ids = job.fetch_appids(session, interval=3.0)
 snap = wishlist_rank.build_snapshot(ids, fetched_at=now)
 print("RANK total", snap["total"], "fetched", snap["fetched_at"])
 rank_path = Path(wishlist_rank.RANK_PATH)
