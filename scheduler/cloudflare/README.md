@@ -1,6 +1,6 @@
 # Game Trend Radar 排程控制器（Cloudflare Workers）
 
-十六項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
+十六項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；前端分析（`frontend_insights`）和看門狗（`frontend_watchdog`）第 45 分也再看一次，第 17 分之後沒有任何執行（沒派出）、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-17 起；失敗的執行不補，交給它們自己的警示）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
 
 ## 正式排程與設定
 
@@ -15,7 +15,7 @@
 | `steam_content` | 每日 07:30、19:30 | `game-trend-radar-content-backend` | `steam-catalog-reconcile.yml` | — |
 | `steam_descriptions` | 每日 01:30／07:30／13:30／19:30 | `game-trend-radar-content-backend` | `steam-description-refresh.yml` | — |
 | `nintendo_daily` | 每日 08:30 | `game-trend-radar-twitch-backend`（憑證執行入口） | `collect-nintendo.yml` | — |
-| `frontend_insights` | 每小時第 17 分 | `game-trend-radar` | `radar-insights.yml` | — |
+| `frontend_insights` | 每小時第 17 分；第 45 分補派（第 17 分之後沒有任何執行才派） | `game-trend-radar` | `radar-insights.yml` | — |
 | `frontend_watchdog` | 每小時第 17 分 | `game-trend-radar` | `radar-watchdog.yml` | `scheduler_token_expires_at`（Worker 自己 token 的到期日，`none` 或 UTC 時間；查不到為 `unknown`） |
 | `storage_retention` | 每日 04:30 | `game-trend-radar-backend` | `storage-evidence-retention.yml` | — （排程派發即套用，單次上限 200 筆） |
 | `twitch_archive` | 每日 03:30 | `game-trend-radar-twitch-backend` | `archive-twitch-history.yml` | — （封存後移除已驗證的舊日檔） |
@@ -44,7 +44,7 @@ Worker 每小時派發看門狗時，會用 `GET /rate_limit`（不耗額度）�
 
 可使用 `probeSchedulerPermissions(env)` 做 read-only 檢查：它只 GET 固定 workflow，對每個目的回報讀取結果，完全不 dispatch。GET 成功只能確認 Actions 讀取與 workflow 存在，**不能證明 Actions write 權限**；實際派發被拒絕時仍會以 403 停止該工作，不會改派其他目的地。
 
-單一 Cron 每天產生 144 個 tick，每次只查原定 Cron 分鐘到期的工作；額外的檢查只有 Twitch 第 15、30 分（那一小時還沒收集或收集都失敗）、官方 Followers 第 15 分（那一小時整點沒有派出）與網站部署第 45 分（第 30 分之後沒有成功的部署：沒派出、或部署失敗；之後才 push 部署成功的也算部署過），其他分鐘不重試。延遲到同一小時內的 Twitch、Followers 補漏與前端分析仍可執行；跨小時則略過，避免補造舊時段觀測。每日刷新、成長與內容工作僅接受原定台灣日期內的延遲，不跨日補跑。傳入 workflow 的 slot 始終是原定到期時刻；Twitch 收集仍記錄實際量測時間。
+單一 Cron 每天產生 144 個 tick，每次只查原定 Cron 分鐘到期的工作；額外的檢查只有 Twitch 第 15、30 分（那一小時還沒收集或收集都失敗）、官方 Followers 第 15 分（那一小時整點沒有派出）與網站部署第 45 分（第 30 分之後沒有成功的部署：沒派出、或部署失敗；之後才 push 部署成功的也算部署過）、前端分析與看門狗第 45 分（第 17 分之後沒有任何執行），其他分鐘不重試。延遲到同一小時內的 Twitch、Followers 補漏與前端分析仍可執行；跨小時則略過，避免補造舊時段觀測。每日刷新、成長與內容工作僅接受原定台灣日期內的延遲，不跨日補跑。傳入 workflow 的 slot 始終是原定到期時刻；Twitch 收集仍記錄實際量測時間。
 
 Twitch 以外的工作會查 active 狀態與分頁執行紀錄。同 slot 已嘗試不重送；每日候選與 Steam 成長另每六小時檢查，當天任一完整成功便跳過後續時段，失敗／取消／未執行則在下一檢查時段重試，仍在排隊或執行時等待。日期以 Asia/Taipei 計算，讀取範圍從當日午夜開始，不把前日成功沿用到今天。每日候選只採信當日有效排程 slot，手動的一個批次續跑不算每日刷新成功；同日重試續用已保存的候選進度，不再次重設。成長需該次 run 的 `Require complete growth coverage` 步驟成功，429、部分量測、錯誤或覆蓋不足會在保存／發布成果後使 workflow 失敗，舊版顯示成功卻沒有此驗證的 run 不阻止重試。成長／Followers 另查同 concurrency 群組的已知工作；07:15／13:15／19:15 成長重試可排在正在執行的 Followers 後面，由共用 GitHub concurrency 鎖依序執行，避免每次重試都撞上整點收集而無法啟動；若已有排隊／等待中的工作則不再派發。候選重試會先等待既有成長或官方 Followers 工作結束；候選重試與整點 Followers 同時到期時先檢查候選，候選需執行或等待時該輪 Followers 等待，避免尚未可見的派發競爭。Followers 第 15 分的補派也一樣：07:15／13:15／19:15 先檢查成長，成長需執行或等待時那一小時的 Followers 等待；補派沿用同一小時整點的 slot（後端到該小時結束前都接受），那個 slot 已有任何執行（成功、失敗或取消）就不再派；本 isolate 在整點嘗試過、但已過 10 分鐘時，改由 GitHub 執行紀錄判斷。三個相關手動一次性 workflow 僅列為 active blockers，不列入排程或 dispatch 清單。
 
@@ -53,7 +53,7 @@ Twitch 以外的工作會查 active 狀態與分頁執行紀錄。同 slot 已�
 ## Twitch 判斷流程
 
 1. 原定每小時第 05 分的 Cron 才檢查 Twitch，以實際執行時間取得目前 UTC 小時。同小時內延遲數分鐘仍可檢查，跨小時的舊 Cron 會略過；若提早於原定時刻收到事件則等待。台灣也是第 05 分，UTC 時段只用於內部識別。
-2. 讀取網站上的 `data/twitch_collection_status.json`（`https://danielet087.github.io/game-trend-radar/…`，2026-11-18 起；網站資料改在每小時部署時從資料庫組出，不再放在 Git）。只有 `collection_complete: true`、時間欄位一致且 `observed_slot` 是目前小時，才視為已完成。:05 檢查時網站最多只有前一小時的回條，判斷結果相同；若本小時其實已收過，Twitch workflow 自己的檢查會讀資料庫並略過。網站不可重新導向（例如改用自訂網域），否則讀取會被拒絕、Twitch 停止派發。
+2. 讀取網站上的 `data/twitch_collection_status.json`（`https://danielet087.github.io/game-trend-radar/…`，2026-11-18 起；網站資料改在每小時部署時從資料庫組出，不再放在 Git）。只有 `collection_complete: true`、時間欄位一致且 `observed_slot` 是目前小時，才視為已完成。:05 檢查時網站最多只有前一小時的回條，判斷結果相同；若本小時其實已收過，Twitch workflow 自己的檢查會讀資料庫並略過。網站不可重新導向（例如改用自訂網域），否則讀取會被拒絕、Twitch 停止派發。變數 `RECEIPT_SOURCE` 可改成 `site`（預設 `github`）：改從網站自己的 Worker（`radar`，同一個 Cloudflare 帳號）透過 Service Binding `SITE` 讀同一個檔，不走公開網址，檢查一樣（拒絕轉址、檢查內容）；綁定在 `wrangler.toml` 的 `[[services]]`，所以網站 Worker 要先部署過一次（2026-12-17 起），排程器才部署得上去。
 3. 分別查詢 `queued`、`in_progress`、`waiting`、`pending`、`requested` 工作，任何一種存在就等待。即使是前一天尚未解除的工作，也不會被最近幾筆歷史遮住。
 4. 分頁讀取最近兩小時內建立的執行紀錄。當前小時建立的工作，或標題含 `slot=<目前 UTC 時段>` 的工作，計入嘗試次數。GitHub `run_attempt` 也計入；已完成但沒有發布回條的工作同樣不視為成功。
 5. 保留事件重送時的防重複保護：本小時已看到 2 次嘗試，或最近一次完成未滿 10 分鐘，就不觸發。狀態讀取失敗、內容異常或超過讀取上限時停止本次觸發；Cloudflare 不會另外安排本小時重試，下次定期檢查在下一小時第 05 分。
@@ -175,6 +175,8 @@ Worker 結構化日誌只包含結果代碼、時段與執行 ID，不輸出 tok
 | `skip` / `stale_cron_delivery` | 延遲事件已跨過工作允許的小時或台灣日期 |
 | `skip` / `no_job_due` | 該 Cron 分鐘沒有到期工作 |
 | `dispatch` / `no_deploy_since_slot`、`deploy_failed_since_slot` | 第 45 分補派網站部署：第 30 分之後沒有部署，或部署失敗 |
+| `dispatch` / `no_run_since_slot`；`skip` / `dispatched_since_slot` | 第 45 分補派前端分析／看門狗：第 17 分之後沒有任何執行；或第 17 分已經派過 |
+| `blocked` / `receipt_site_binding_missing` | `RECEIPT_SOURCE = "site"` 但沒有 `SITE` 綁定 |
 | `skip` / `deployed_since_slot` | 第 30 分之後已有成功的部署，第 45 分不補 |
 | `skip` / `job_staged` | 該非 Twitch 工作不在 enable 清單；正式八項開啟時不應出現 |
 | `blocked` / `receipt_redirect_rejected`、`github_runs_redirect_rejected` 或 `github_dispatch_redirect_rejected` | 來源回傳重新導向；沒有跟隨目標網址，也不視為觸發成功 |
