@@ -1,9 +1,9 @@
-name: Read Exterminauts' Twitch intake state (read-only)
+name: Followers wishlist-rank order trial (read-only)
 
-# A one-off check (2026-12-16, the owner chose it): is Exterminauts (Steam
-# 4039200) still rechecked once a day after Twitch stopped tracking it on
-# 12/14? Reads the Steam backend's source in the database; nothing is written
-# anywhere. The #55 check this branch ran before is in its history (43084c6).
+# A one-off check (2026-12-17, owner chose the wishlist-rank order): today's
+# Followers queue with and without the Steam popular wishlist rank, using the
+# Steam backend PR branch. Reads the database; nothing is written anywhere.
+# Earlier checks on this branch are in its history (165c2cb, 43084c6).
 on:
   push:
     branches: ['preview/console-pages']
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   intake:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
       TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: danielet087/game-trend-radar-backend
-          ref: main
+          ref: feat/followers-wishlist-rank
           path: steam
           persist-credentials: false
       - uses: actions/setup-python@v7
@@ -40,6 +40,6 @@ jobs:
       - name: Install the storage core
         working-directory: steam
         run: python -m pip install --disable-pip-version-check -q -r requirements.txt
-      - name: Read the intake state
+      - name: Print the old and new queue order
         working-directory: steam
-        run: PYTHONPATH=. python -u ../self/preview/intake_state_exterminauts.py
+        run: PYTHONPATH=. python -u ../self/preview/followers_wishlist_trial.py
