@@ -1,4 +1,4 @@
-name: Followers wishlist-rank order trial (read-only)
+name: Followers top-2000 under-4000 trial (read-only)
 
 # A one-off check (2026-12-17, owner chose the wishlist-rank order): today's
 # Followers queue with and without the Steam popular wishlist rank, using the
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: danielet087/game-trend-radar-backend
-          ref: feat/followers-wishlist-rank
+          ref: feat/wishlist-top-lt4000
           path: steam
           persist-credentials: false
       - uses: actions/setup-python@v7
