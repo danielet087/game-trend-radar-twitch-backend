@@ -16,8 +16,10 @@ GITHUB_BRANCH = "main"
 FRONTEND_REPO = "game-trend-radar"
 # All workflows accept the controller slot; the runtime token permits all four repositories.
 # Where the Twitch receipt is read: "github" (github.io) or "site" (the site's
-# own Worker through the SITE binding below). Stays "github" until the switch.
-RECEIPT_SOURCE = "github"
+# own Worker through the SITE binding below). "site" since the host switch
+# (2026-12-21); github.io only keeps a redirect page after it, so going back to
+# "github" needs github.io's full site back first.
+RECEIPT_SOURCE = "site"
 RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_frontend,credentials_backend,credentials_twitch,credentials_content,frontend_pages"
 
 # Every tick's decisions (due jobs, action, reason, the run GitHub created), kept 30 days.
