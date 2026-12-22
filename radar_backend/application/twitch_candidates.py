@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from radar_backend.application.twitch_chinese import (
     SCAN_ERRORS, collect_chinese_audience, discovery_shortlist, scan_codes, scan_languages,
+    still_checked,
 )
 from radar_backend.domain.twitch_audience import CHINESE_DISCOVERY_MIN_VIEWERS
 from radar_backend.domain.twitch_tracking import awaiting_launch, prelaunch_only
@@ -553,13 +554,17 @@ def collect_candidates(
         try:
             languages = scan_codes(channels_by_game)
             sampled, language_coverage = scan_languages(chinese_reader, languages, 6)
-            blocked = (set(tracking["games"]) | candidates_by_id.keys()
+            checked_at = now or datetime_type.now(timezone_type.utc)
+            checked = still_checked(tracking.get("chinese_checked"), checked_at, parse_timestamp=parse_timestamp)
+            tracking["chinese_checked"] = checked
+            blocked = (set(tracking["games"]) | checked.keys() | candidates_by_id.keys()
                        | excluded_by_id.keys() | non_game_ids.keys() | not_collected_ids.keys())
             shortlist = discovery_shortlist(sampled, blocked)
             chinese_report.update(
                 status="scanned" if language_coverage["zh"] in {"complete", "page_limit"} else "partial",
                 directory_languages=language_coverage,
                 sampled_streams=len(sampled),
+                sampled_viewers=sum(stream["viewer_count"] for stream in sampled.values()),
                 shortlisted_game_ids=shortlist,
                 awaiting_release_evidence=[],
                 census_failures=0,
@@ -568,7 +573,6 @@ def collect_candidates(
                 metadata, _ = chinese_reader.get("games", {"id": shortlist})
                 found = {str(game.get("id")): game for game in metadata
                          if isinstance(game.get("name"), str) and game["name"]}
-                checked_at = now or datetime_type.now(timezone_type.utc)
                 if include_release_hints:
                     to_check = [game for game in found.values()
                                 if str(game.get("igdb_id") or "").isdigit()
@@ -588,6 +592,7 @@ def collect_candidates(
                         source="igdb_first_release_date",
                     )
                     if verification["status"] == "not_new" or prediction.get("predicted_new") is False:
+                        checked[game_id] = {"checked_at": timestamp(checked_at), "result": "not_new"}
                         continue
                     dated = release_dates.get(game_id, {})
                     original = evaluate_date(
@@ -597,6 +602,9 @@ def collect_candidates(
                     if not (verification["status"] == "new" or prediction.get("predicted_new")
                             or original.get("predicted_new")):
                         chinese_report["awaiting_release_evidence"].append(game_id)
+                        # IGDB did not answer for this game: look it up again next hour.
+                        if hint or not str(game.get("igdb_id") or "").isdigit():
+                            checked[game_id] = {"checked_at": timestamp(checked_at), "result": "no_release_evidence"}
                         continue
                     try:
                         metrics = category_metrics(
