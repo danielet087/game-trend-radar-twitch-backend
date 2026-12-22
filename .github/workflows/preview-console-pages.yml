@@ -1,11 +1,10 @@
-name: IGDB date statuses and the Taiwan eShop page (read-only)
+name: Taiwan eShop prices and launch records (read-only)
 
-# A one-off check (2026-12-22, for the questions put to the owner about patch
-# dates read as launches and NS prices shown in Hong Kong dollars): the status
-# IGDB gives each release date of the public console games, and what the Taiwan
-# eShop shows at a product address. Reads IGDB, the live site's public console
-# file and three public store pages; nothing is written anywhere.
-# Earlier checks on this branch are in its history (9eaa66d, 165c2cb, 43084c6).
+# A one-off check before merging igdb-backend's claude/taiwan-eshop-prices (#56)
+# and claude/launch-records (2026-12-22, tickets 另外五件事 1 and 2): collect from
+# the stored ledger with main's code and with both branches', and print every
+# public console version whose days or price differ. Nothing is published or
+# written back. Earlier checks on this branch are in its history (be69b4e, 9eaa66d).
 on:
   push:
     branches: ['preview/console-pages']
@@ -14,42 +13,50 @@ permissions:
   contents: read
 
 concurrency:
-  group: radar-readonly-preview
+  group: nintendo-catalog-preview
   cancel-in-progress: true
 
 jobs:
-  statuses:
+  preview:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - name: Print IGDB's release dates and statuses
-        env:
-          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
-        run: python -I -u preview/igdb_date_status.py
-  eshop:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           path: self
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v7
         with:
-          node-version: '24'
-      - name: Install a headless browser
+          repository: danielet087/game-trend-radar-igdb-backend
+          ref: main
+          path: before
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: danielet087/game-trend-radar-igdb-backend
+          ref: claude/launch-records
+          path: after
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -q -r after/requirements-dev.txt
+      - name: Load the stored ledger (read only)
+        working-directory: before
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python -m scripts.load_state --output "$GITHUB_WORKSPACE/ledger.json"
+      - name: Collect with each side's code (no publication)
+        env:
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
         run: |
-          mkdir -p work && cd work
-          npm init -y >/dev/null
-          npm i --no-save --no-audit --no-fund playwright@1.58.2
-          npx playwright install --with-deps chromium
-      - name: Open the store pages
-        working-directory: work
-        run: cp ../self/preview/tw_eshop_page.mjs . && node tw_eshop_page.mjs
+          for side in before after; do
+            (cd "$side" && python -m nintendo_backend.collect --output-dir output --existing ../ledger.json >/dev/null \
+              && python -m nintendo_backend.exclusivity --output-dir output >/dev/null)
+          done
+      - name: Compare the two
+        working-directory: after
+        run: PYTHONPATH="$PWD" python -u ../self/preview/five_findings.py ../before/output output
