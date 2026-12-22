@@ -174,6 +174,55 @@ def test_chinese_evening_discovery_uses_the_formal_regional_collection(tmp_path)
     assert series["hours"]["2026-09-28T12:00:00Z"]["audience_regions"]["zh"]["largest_stream_viewer_count"] == 150
 
 
+def test_the_chinese_sweep_remembers_what_it_checked(tmp_path, monkeypatch):
+    """Old games free their slot for a week, undated ones until the next evening."""
+    from radar_backend.adapters import twitch_candidates as owner
+
+    answers = {"102": "2020-01-01T00:00:00Z", "103": None}  # 104: IGDB did not answer
+
+    def hints(_client, games, now, **_kwargs):
+        found = {row["igdb_id"]: {"checked_at": timestamp(now), "first_release_date": answers[row["igdb_id"]]}
+                 for row in games if row["igdb_id"] in answers}
+        return found, "ok" if len(found) == len(games) else "unavailable_or_partial"
+
+    monkeypatch.setattr(owner, "release_hints", hints)
+    igdb = {2: "102", 3: "103", 4: "104", 5: ""}
+    start, state = NOW.replace(hour=11), None
+
+    def sweep(at, expected):
+        nonlocal state
+        responses = [("games/top", page([game(1)])), ("streams", page([stream(1, 10, 50)])),
+                     ("streams", page([stream(number, number * 10, 900 - number) for number in igdb])),
+                     ("streams", page([]))]
+        if expected:
+            responses.append(("games", page([game(number, igdb[number]) for number in expected])))
+        client = FakeClient(responses)
+        payload = owner.collect_candidates(
+            client_id="test", client_secret="test", client=client, now=at, registry_path=registry(tmp_path),
+            include_chinese_discovery=True, tracking_state=state)
+        report = payload["coverage"]["chinese_discovery"]
+        assert report["shortlisted_game_ids"] == [str(number) for number in expected]
+        assert report["sampled_viewers"] == sum(900 - number for number in igdb)
+        assert not client.responses
+        state = json.loads(json.dumps(payload["tracking_state"]))
+
+    sweep(start, [2, 3, 4, 5])
+    assert {key: entry["result"] for key, entry in state["chinese_checked"].items()} == {
+        "2": "not_new", "3": "no_release_evidence", "5": "no_release_evidence"}
+    sweep(start + timedelta(hours=1), [4])
+    sweep(start + timedelta(hours=4), [4])
+    sweep(start + timedelta(days=1), [3, 4, 5])
+    sweep(start + timedelta(days=7), [2, 3, 4, 5])
+
+
+def test_freed_slots_go_to_the_next_categories():
+    from radar_backend.application.twitch_chinese import MAX_NEW_CATEGORIES, discovery_shortlist
+
+    channels = {str(number): stream(number, number, 1000 - number) for number in range(1, 21)}
+    assert discovery_shortlist(channels, {"1", "2", "3"}) == [
+        str(number) for number in range(4, 4 + MAX_NEW_CATEGORIES)]
+
+
 def test_incomplete_formal_chinese_query_publishes_global_with_missing_regional_data(tmp_path):
     from radar_backend.adapters.twitch_snapshot import store_snapshot
 

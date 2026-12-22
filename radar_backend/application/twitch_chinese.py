@@ -1,6 +1,7 @@
 """Chinese language collection and bounded discovery of new categories."""
 
 from collections import Counter
+from datetime import timedelta
 
 from requests import RequestException
 
@@ -12,6 +13,9 @@ SCAN_ERRORS = (RuntimeError, RequestException)
 MAX_NEW_CATEGORIES = 12
 GAME_IDS_PER_REQUEST = 100
 LANGUAGES = ("zh", "zh-hk")
+# How long a checked category stays out of the shortlist. A game without a
+# release date may be brand new, so it is looked up again the next evening.
+CHECKED_FOR = {"not_new": timedelta(days=7), "no_release_evidence": timedelta(hours=18)}
 
 
 def scan_streams(reader, params, max_pages, *, game_ids=()):
@@ -58,6 +62,19 @@ def scan_codes(censuses):
     # zh-hk has appeared in the live census. Probe it independently so an API
     # rejection of a regional code cannot discard the ordinary zh results.
     return [*LANGUAGES, *(code for code, _ in counts.most_common(2))]
+
+
+def still_checked(checked, now, *, parse_timestamp):
+    """The remembered lookups that have not expired; anything unreadable is looked up again."""
+    kept = {}
+    for game_id, entry in (checked.items() if isinstance(checked, dict) else ()):
+        try:
+            fresh = now < parse_timestamp(entry["checked_at"]) + CHECKED_FOR[entry["result"]]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if fresh:
+            kept[game_id] = entry
+    return kept
 
 
 def discovery_shortlist(channels, excluded_ids):
