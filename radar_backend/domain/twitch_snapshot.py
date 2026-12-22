@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from radar_backend.domain.twitch_audience import CHINESE_LANGUAGE_SOURCE, valid_viewer_tiers
+from radar_backend.domain.twitch_audience import CHINESE_LANGUAGE_SOURCE, valid_audience_detail, valid_viewer_tiers
 
 
 def merge_discovery_state(
@@ -410,6 +410,7 @@ def observed_rows(payload: dict) -> list[dict]:
                     "filtered_audience",
                     "largest_stream_viewer_count",
                     "streamer_counts_above_viewers",
+                    "audience_detail",
                     "audience_regions",
                 )
             )
@@ -649,6 +650,9 @@ def validate_snapshot(
         tiers = row.get("streamer_counts_above_viewers")
         if "streamer_counts_above_viewers" in row and not valid_viewer_tiers(tiers, viewers=viewers, streamers=streamers):
             raise ValueError("Invalid global viewer tiers")
+        if "audience_detail" in row and not valid_audience_detail(
+                row["audience_detail"], viewers=viewers, streamers=streamers, tiers=tiers):
+            raise ValueError("Invalid audience detail")
         if "largest_stream_viewer_count" in row:
             largest = row["largest_stream_viewer_count"]
             # One stream cannot hold more than everyone, and the largest
@@ -693,6 +697,10 @@ def validate_snapshot(
                             [total - local for total, local in zip(tiers, regional_tiers)],
                             viewers=viewers - regional_viewers, streamers=streamers - regional_streamers)):
                     raise ValueError("Invalid Chinese viewer tiers")
+            if "audience_detail" in chinese and not valid_audience_detail(
+                    chinese["audience_detail"], viewers=regional_viewers, streamers=regional_streamers,
+                    tiers=chinese.get("streamer_counts_above_viewers"), languages=False):
+                raise ValueError("Invalid Chinese audience detail")
             if "filtered_audience" in chinese:
                 validate_filtered_audience_fn(chinese["filtered_audience"],
                                              viewers=regional_viewers, streamers=regional_streamers)
@@ -756,6 +764,7 @@ def history_observation(payload: dict, scheduled: bool, *, observed_rows_fn) -> 
                         "filtered_audience",
                         "largest_stream_viewer_count",
                         "streamer_counts_above_viewers",
+                        "audience_detail",
                         "audience_regions",
                         "tracking",
                         "steam_matches",

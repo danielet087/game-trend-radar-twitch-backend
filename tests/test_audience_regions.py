@@ -1,10 +1,12 @@
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import json
 
 import pytest
 
 from collectors.twitch_audience import attach_filtered_audience
 from collectors.twitch_candidates import category_metrics, PageReader
+from radar_backend.domain.twitch_audience import audience_detail
 from radar_backend.state.twitch_series import project_series
 from scripts.store_twitch_snapshot import store_snapshot
 from tests.test_twitch_audience import resolver
@@ -29,8 +31,67 @@ def test_regional_census_uses_latest_deduplicated_broadcast_language():
         'viewer_count': 200, 'streamer_count': 2, 'median_viewer_count': 100,
         'largest_stream_viewer_count': 200,
         'streamer_counts_above_viewers': [1, 1, 1, 1],
+        'audience_detail': {'above': [1, 1], 'new': [0, 0, None], 'vtuber': [0, 0]},
     }
     assert '"user_id"' not in json.dumps(result)
+
+
+def test_census_keeps_four_more_totals_and_no_word_of_a_channel():
+    now = datetime.now(timezone.utc)
+
+    def ago(minutes):
+        return (now - timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    rows = [
+        {**stream(1, 1, 500), 'language': 'en', 'started_at': ago(300), 'tags': ['English', 'ENVtuber'],
+         'user_name': 'SecretName', 'title': 'secret title'},
+        {**stream(1, 2, 31), 'started_at': ago(20), 'tags': ['中文', '虛擬主播']},
+        {**stream(1, 3, 21), 'started_at': ago(90), 'tags': None},
+        {**stream(1, 4, 20), 'language': 'ja', 'started_at': ago(10), 'tags': ['日本語', '新人VTuber']},
+        {**stream(1, 5, 11), 'language': 'ko', 'started_at': 'not a time', 'tags': ['버튜버']},
+        {**stream(1, 6, 10), 'language': '', 'started_at': ago(5), 'tags': ['PNGTuber']},
+        {**stream(1, 7, 0), 'language': 'en', 'tags': []},
+    ]
+    result = category_metrics(PageReader(FakeClient([('streams', page(rows))]), 10), '1')
+    # Above 10 and 20 viewers; live for under an hour (how many, their viewers,
+    # their median); with a VTuber tag (how many, their viewers); by language.
+    assert result['audience_detail'] == {
+        'above': [5, 3], 'new': [3, 61, 20], 'vtuber': [4, 562],
+        'languages': {'en': [2, 500], 'zh': [2, 52], 'ja': [1, 20], 'ko': [1, 11], 'other': [1, 10]},
+    }
+    assert list(result['audience_detail']['languages']) == ['en', 'zh', 'ja', 'ko', 'other']
+    assert result['audience_regions']['zh']['audience_detail'] == {
+        'above': [2, 2], 'new': [1, 31, 31], 'vtuber': [1, 31]}
+    saved = json.dumps(result, ensure_ascii=False)
+    assert not any(word in saved for word in (
+        'SecretName', 'secret title', 'ENVtuber', '虛擬主播', '"started_at"', '"tags"', '"user_id"'))
+
+
+def test_a_stream_is_new_for_its_first_hour_only():
+    at = '2026-12-22T13:05:00Z'
+
+    def new(started):
+        return audience_detail([{'viewer_count': 7, 'language': 'en', 'started_at': started}], measured_at=at)['new']
+
+    assert new('2026-12-22T12:05:01Z') == [1, 7, 7]
+    assert new('2026-12-22T12:05:00Z') == [0, 0, None]
+    # A channel that went live while the census ran is new too.
+    assert new('2026-12-22T13:05:30Z') == [1, 7, 7]
+    assert new('2026-12-22T20:35:00+08:00') == [1, 7, 7]
+    # A time that cannot be read, or has no zone, is never guessed.
+    assert new(None) == new('') == new('soon') == new('2026-12-22T13:00:00') == [0, 0, None]
+    # An empty census has no block: a saved block always describes a channel.
+    assert audience_detail([], measured_at=at) is None
+
+
+@pytest.mark.parametrize('tags, expected', [
+    (['Vtuber'], 1), (['English', 'ENVTuber'], 1), (['個人勢Vtuber'], 1), (['VStreamer'], 1), (['버튜버'], 1),
+    (['バーチャルYouTuber'], 1), (['虛擬實況主'], 1), (['虚拟主播'], 1),
+    (['PNGTuber'], 0), (['YouTuber', 'English'], 0), ([], 0), (None, 0), ('Vtuber', 0), ([None, 7], 0),
+])
+def test_vtuber_channels_are_told_by_their_tags(tags, expected):
+    detail = audience_detail([{'viewer_count': 9, 'language': 'en', 'tags': tags}], measured_at='2026-12-22T13:05:00Z')
+    assert detail['vtuber'] == [expected, 9 * expected]
 
 
 def test_unknown_foreign_followers_do_not_hide_complete_chinese_median(tmp_path):
@@ -61,6 +122,82 @@ def regional_snapshot():
     payload['tracked_games'][0]['audience_regions'] = {
         'zh': {'viewer_count': 40, 'streamer_count': 1, 'median_viewer_count': 40}}
     return payload
+
+
+def detailed_snapshot():
+    # Worldwide 100 viewers on 2 channels (60 in English, 40 in Chinese).
+    payload = regional_snapshot()
+    row = payload['tracked_games'][0]
+    row['streamer_counts_above_viewers'] = [2, 1, 0, 0]
+    row['audience_detail'] = {'above': [2, 2], 'new': [1, 40, 40], 'vtuber': [1, 60],
+                              'languages': {'en': [1, 60], 'zh': [1, 40]}}
+    row['audience_regions']['zh'].update(
+        streamer_counts_above_viewers=[1, 0, 0, 0],
+        audience_detail={'above': [1, 1], 'new': [1, 40, 40], 'vtuber': [0, 0]})
+    return payload
+
+
+def test_the_new_totals_reach_the_hour_and_the_month_but_not_the_heat_file(tmp_path):
+    payload = detailed_snapshot()
+    expected = deepcopy(payload['tracked_games'][0])
+    daily = store_snapshot(payload, tmp_path)
+    project_series(tmp_path, daily)
+    raw = json.loads((tmp_path / daily).read_text())['hours']['2026-09-28T16:00:00Z']['games'][0]
+    hour = json.loads((tmp_path / 'data/twitch_series/1/2026-09.json').read_text())['hours']['2026-09-28T16:00:00Z']
+    assert raw['audience_detail'] == hour['audience_detail'] == expected['audience_detail']
+    assert raw['audience_regions'] == hour['audience_regions'] == expected['audience_regions']
+    # The stream-planning pages load the heat file: it stays as small as it was.
+    heat = json.loads((tmp_path / 'data/twitch_series/1/2026-09-heat.json').read_text())['hours']['2026-09-28T16:00:00Z']
+    assert 'audience_detail' not in heat and 'audience_detail' not in heat['audience_regions']['zh']
+
+
+@pytest.mark.parametrize('change', [
+    # Above 20 cannot exceed above 10, the channels, or fall under the count above 30.
+    {'above': [2, 3]}, {'above': [3, 2]}, {'above': [2, 1]}, {'above': [2]}, {'above': [2, 2.0]},
+    {'new': [1, 40]}, {'new': [0, 5, None]}, {'new': [1, 40, None]}, {'new': [1, 40, 41]}, {'new': [3, 40, 10]},
+    {'new': [1, 101, 101]}, {'new': [1, 40, float('nan')]},
+    {'vtuber': [0, 1]}, {'vtuber': [3, 60]}, {'vtuber': [1, 101]}, {'vtuber': [True, 60]},
+    # The languages add up to the whole census.
+    {'languages': {'en': [2, 99]}}, {'languages': {'en': [1, 100]}}, {'languages': {'en': [1, 60], 'zh': [0, 40]}},
+    {'languages': {'en': [1, 60], '': [1, 40]}}, {'languages': [['en', 2, 100]]},
+    # Nothing else may ride along, least of all a streamer's own words.
+    {'tags': ['Vtuber']},
+])
+def test_impossible_new_totals_cannot_be_saved(tmp_path, change):
+    payload = detailed_snapshot()
+    payload['tracked_games'][0]['audience_detail'].update(change)
+    with pytest.raises(ValueError, match='Invalid audience detail'):
+        store_snapshot(payload, tmp_path)
+
+
+def test_new_totals_need_every_part_and_a_channel(tmp_path):
+    payload = detailed_snapshot()
+    del payload['tracked_games'][0]['audience_detail']['languages']
+    with pytest.raises(ValueError, match='Invalid audience detail'):
+        store_snapshot(payload, tmp_path)
+    empty = tracked_snapshot(0, 0, None)
+    empty['tracked_games'][0]['audience_detail'] = {
+        'above': [0, 0], 'new': [0, 0, None], 'vtuber': [0, 0], 'languages': {}}
+    with pytest.raises(ValueError, match='Invalid audience detail'):
+        store_snapshot(empty, tmp_path)
+
+
+@pytest.mark.parametrize('change', [
+    {'above': [1, 0]}, {'new': [2, 40, 20]}, {'vtuber': [1, 41]}, {'languages': {'zh': [1, 40]}},
+])
+def test_impossible_chinese_new_totals_cannot_be_saved(tmp_path, change):
+    payload = detailed_snapshot()
+    payload['tracked_games'][0]['audience_regions']['zh']['audience_detail'].update(change)
+    with pytest.raises(ValueError, match='Invalid Chinese audience detail'):
+        store_snapshot(payload, tmp_path)
+
+
+def test_candidate_and_tracked_new_totals_must_agree(tmp_path):
+    payload = detailed_snapshot()
+    payload['candidate_games'] = deepcopy(payload['tracked_games'])
+    payload['candidate_games'][0]['audience_detail']['vtuber'] = [0, 0]
+    with pytest.raises(ValueError, match='disagree'):
+        store_snapshot(payload, tmp_path)
 
 
 def test_regions_survive_daily_and_monthly_projection_and_archive_summary(tmp_path):
