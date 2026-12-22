@@ -2,7 +2,7 @@
 
 Raw day files under data/twitch_history/ are the only complete record of each
 hourly census, and they are most of the published site. Every day older than
-the newest KEEP_DAYS Taipei days is uploaded here first: one release per month
+the newest KEEP_DAYS Taipei days is uploaded here first: one draft release per month
 (tag twitch-history-YYYY-MM), one gzip asset per day, and a manifest with the
 SHA-256 of the original JSON bytes. A changed day file is uploaded again. Every
 uploaded asset is downloaded back and checked before the manifest records it,
@@ -62,31 +62,55 @@ def compress(raw: bytes) -> bytes:
 
 
 class Releases:
-    """GitHub Releases through the gh CLI; tests substitute an in-memory store."""
+    """Draft GitHub Releases through the gh CLI; tests substitute an in-memory store.
+
+    Only accounts that can write to the repository see a draft (owner 2026-12-22:
+    the raw records are not public). A draft is found in the listing, not under
+    its tag, and GitHub accepts a second draft with the same tag. So a request
+    that failed raises instead of reading as "not there": a new month or an empty
+    manifest written after it would hide the days already archived.
+    """
 
     def __init__(self, repository: str):
         self.repository = repository
 
-    def _gh(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["gh", *args, "--repo", self.repository], check=False,
-                              capture_output=True, text=True, timeout=300)
+    def _gh(self, *args: str, text: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(["gh", *args], check=False, capture_output=True, text=text, timeout=300)
+
+    def _find(self, tag: str) -> dict | None:
+        listing = self._gh("api", "--paginate", f"repos/{self.repository}/releases?per_page=100",
+                           "--jq", ".[] | {tag_name, assets: [.assets[] | {id, name}]}")
+        if listing.returncode:
+            raise RuntimeError(f"Could not list the releases of {self.repository}")
+        found = [release for release in map(json.loads, listing.stdout.splitlines()) if release["tag_name"] == tag]
+        if len(found) > 1:
+            raise RuntimeError(f"More than one release is named {tag}")
+        return found[0] if found else None
 
     def ensure(self, tag: str, month: str) -> None:
-        if self._gh("release", "view", tag).returncode == 0:
+        if self._find(tag) is not None:
             return
         notes = (f"Twitch 每日原始紀錄（{month}，台灣日期）。每個 .json.gz 解壓後就是原本的 "
                  f"data/twitch_history/<日期>.json；{MANIFEST} 記錄每天原始 JSON 與壓縮檔的 SHA-256。")
-        created = self._gh("release", "create", tag, "--title", f"Twitch history {month}", "--notes", notes)
-        if created.returncode and self._gh("release", "view", tag).returncode:
+        self._gh("release", "create", tag, "--draft", "--title", f"Twitch history {month}", "--notes", notes,
+                 "--repo", self.repository)
+        if self._find(tag) is None:
             raise RuntimeError(f"Could not create release {tag}")
 
     def download(self, tag: str, name: str, directory: Path) -> bytes | None:
-        result = self._gh("release", "download", tag, "--pattern", name, "--dir", str(directory), "--clobber")
-        path = directory / name
-        return path.read_bytes() if result.returncode == 0 and path.exists() else None
+        assets = (self._find(tag) or {"assets": []})["assets"]
+        identifier = next((asset["id"] for asset in assets if asset["name"] == name), None)
+        if identifier is None:
+            return None
+        result = self._gh("api", "-H", "Accept: application/octet-stream",
+                          f"repos/{self.repository}/releases/assets/{identifier}", text=False)
+        if result.returncode:
+            raise RuntimeError(f"Could not download {name} from {tag}")
+        (directory / name).write_bytes(result.stdout)
+        return result.stdout
 
     def upload(self, tag: str, path: Path) -> None:
-        if self._gh("release", "upload", tag, str(path), "--clobber").returncode:
+        if self._gh("release", "upload", tag, str(path), "--clobber", "--repo", self.repository).returncode:
             raise RuntimeError(f"Upload failed: {path.name}")
 
 
