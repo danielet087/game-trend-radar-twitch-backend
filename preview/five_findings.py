@@ -71,3 +71,21 @@ for key in sorted(old.keys() & new.keys()):
             show = lambda price: price and [price["currency"], price["final_cents"] / 100, price.get("discount_pct")]
             emit("price", {"id": key, "name": b.get("display_name"), "platform": code, "before": show(was), "after": show(now)})
 emit("currencies", currencies)
+
+for key, row in sorted(new.items()):
+    if row.get("platform_on_sale"):
+        emit("on_sale", {"id": key, "name": row.get("display_name"), "on_sale": row["platform_on_sale"], **days(row)})
+emit("launch_times", status.get("nintendo_launch_times"))
+# The Taiwan price service's own answer for each version still priced in HK$.
+import time  # noqa: E402
+
+import requests  # noqa: E402
+
+for country in ("TW", "HK"):
+    ids = sorted({price["source_url"].rsplit("/", 1)[-1] for row in new.values()
+                  for price in (row.get("platform_prices") or {}).values() if price["currency"] == "HKD"})
+    reply = requests.get("https://api.ec.nintendo.com/v1/price", timeout=20,
+                         params={"country": country, "lang": "zh", "ids": ",".join(ids[:50])})
+    for item in reply.json().get("prices", []):
+        emit("raw_" + country, item)
+    time.sleep(1)

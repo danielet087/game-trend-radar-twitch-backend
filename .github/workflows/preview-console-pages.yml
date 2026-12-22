@@ -1,7 +1,7 @@
-name: Taiwan eShop prices and launch records (read-only)
+name: Launch records and on-sale times (read-only)
 
-# A one-off check before merging igdb-backend's claude/taiwan-eshop-prices (#56)
-# and claude/launch-records (2026-12-22, tickets 另外五件事 1 and 2): collect from
+# A one-off check before merging igdb-backend's claude/launch-records and
+# claude/on-sale-times (2026-12-22, tickets 另外五件事 2 and 上市時間 2): collect from
 # the stored ledger with main's code and with both branches', and print every
 # public console version whose days or price differ. Nothing is published or
 # written back. Earlier checks on this branch are in its history (be69b4e, 9eaa66d).
@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: danielet087/game-trend-radar-igdb-backend
-          ref: claude/launch-records
+          ref: claude/on-sale-times
           path: after
           persist-credentials: false
       - uses: actions/setup-python@v7
