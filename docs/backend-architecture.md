@@ -122,9 +122,9 @@ Snapshot 在原讀檔及完整驗證順序後保存真實小時 history、latest
 | 追隨數快取可存在 runner 檔案（Actions cache） | `state/twitch_followers.py` 只用資料庫文件 |
 | `scripts/git_frontend_auth.sh`、`FRONTEND_REPO_TOKEN`、`RADAR_DATABASE_PRIMARY`、`RADAR_DATABASE_MIGRATION_PAUSE` | 已拿掉；workflow 只需要 Twitch 與 Turso 的 Secrets |
 
-同時發生的寫入由資料庫回 `STALE_GENERATION`，發布器以最新快照重跑同一個凍結批次，最多 5 次；同一批次重送是同一個 operation，不會多一個世代。Twitch 檢視（原始日檔、24 小時檢視、收盤檔、每款序列）照 `data/publication/twitch_views.json` 旗標：搬移後讀寫資料庫專用的 `twitch-views` 來源，搬移前屬於前端來源；兩種情況都不經 Git。
+同時發生的寫入由資料庫回 `STALE_GENERATION`，發布器以最新快照重跑同一個凍結批次，最多 5 次；同一批次重送是同一個 operation，不會多一個世代。Twitch 檢視（原始日檔、收盤檔、每款序列）只讀寫資料庫專用的 `twitch-views` 來源，不在前端來源裡，也不經 Git。
 
-測試一律用 SQLite（`tests/database.py`、`tests/conftest.py`），並把 Turso 環境變數清掉。`tests/test_twitch_publication.py` 與 `tests/test_move_twitch_views.py` 讓舊發布器（真的 Git clone 加橋接）與新發布器在兩個相同的資料庫各跑一遍，比對兩個來源的世代、摘要、每個檔案與每筆 operation 都相同。
+測試一律用 SQLite（`tests/database.py`、`tests/conftest.py`），並把 Turso 環境變數清掉。換發布器時比對過新舊兩種寫法存進資料庫的內容完全相同；舊寫法和比對測試 2026-12 一起移除。
 
 ## 2026-12-03：資料庫忙時不丟掉那一小時
 

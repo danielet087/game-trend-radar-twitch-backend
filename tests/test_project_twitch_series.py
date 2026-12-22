@@ -27,7 +27,7 @@ def published(database, tmp_path):
     return database
 
 
-def test_after_the_move_the_job_rebuilds_the_views_source_and_leaves_the_frontend_source(production, tmp_path, capsys):
+def test_the_job_rebuilds_the_views_source_and_leaves_the_frontend_source(production, tmp_path, capsys):
     published(production, tmp_path)
     held = fixtures.stored(production, fixtures.VIEWS)
     frontend = fixtures.head(production)
@@ -44,18 +44,6 @@ def test_after_the_move_the_job_rebuilds_the_views_source_and_leaves_the_fronten
     job.main()
     assert "status=unchanged" in capsys.readouterr().out
     assert fixtures.stored(production, fixtures.VIEWS) == held
-
-
-def test_before_the_move_the_job_publishes_the_views_to_the_frontend_source(mirror, tmp_path, capsys):
-    published(mirror, tmp_path)
-    held = fixtures.stored(mirror)
-    fixtures.commit(mirror, deleted=[HEAT, CLOSE])
-    capsys.readouterr()
-    job.main()
-    head = fixtures.head(mirror)
-    assert f"Published Twitch history to the database at {head['manifest_digest']}." in capsys.readouterr().out
-    assert fixtures.stored(mirror) == held
-    assert fixtures.last_change(mirror) == {HEAT, CLOSE}
 
 
 def test_the_job_stops_when_the_registry_or_the_database_is_missing(database, tmp_path):

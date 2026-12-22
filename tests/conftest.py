@@ -29,13 +29,6 @@ def production(database):
 
 
 @pytest.fixture
-def mirror(database):
-    """The stage before the views moved: they are documents of the frontend source."""
-    fixtures.seed_mirror(database)
-    return database
-
-
-@pytest.fixture
 def follower_cache(database):
     """This repository's own source, where the follower cache document lives."""
     fixtures.seed(database, fixtures.TWITCH, fixtures.TWITCH_SEED)

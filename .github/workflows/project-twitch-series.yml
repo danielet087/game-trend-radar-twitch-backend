@@ -1,9 +1,9 @@
 name: Project Twitch game history
+# Run it by hand after a change to how the views are built (state/twitch_series.py,
+# state/twitch_history_views.py, domain/twitch_archive.py): the hourly collection
+# only adds its own hour, so older days keep the previous form until then.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['radar_backend/state/twitch_series.py', 'radar_backend/state/twitch_history_views.py', 'radar_backend/domain/twitch_archive.py', '.github/workflows/project-twitch-series.yml']
 permissions:
   contents: read
 concurrency:

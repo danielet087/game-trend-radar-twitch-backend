@@ -1,11 +1,9 @@
 """Rebuild the history projections from the database and write them back there.
 
 A temporary folder receives the frontend source's newest snapshot: the
-tracking registry and the other inputs the projections read. Once the Twitch
-views flag has moved the views to the database, they are rebuilt from the
-database-only views source and written back with a compare-and-swap; nothing
-is published to the frontend source. Before the move the views are part of
-the frontend source and are published there.
+tracking registry and the other inputs the projections read. The views are
+rebuilt from their own database source and written back with a
+compare-and-swap; nothing is published to the frontend source.
 """
 from __future__ import annotations
 
@@ -14,12 +12,12 @@ import json
 from pathlib import Path
 import tempfile
 
-from radar_core.publication import publish_with_retry, snapshot_revision
+from radar_core.publication import snapshot_revision
 from radar_backend.jobs.publish_twitch import FRONTEND
 from radar_backend.adapters.twitch_http import TwitchClient
 from radar_backend.state import twitch_views_store as views_store
 from radar_backend.state.twitch_series import SERIES_PATH, project_series, cover_url, _write
-from radar_backend.state.twitch_history_views import CLOSE_PATH, project_history_views
+from radar_backend.state.twitch_history_views import project_history_views
 
 
 def restore_covers(frontend, lookup):
@@ -41,7 +39,7 @@ def restore_covers(frontend, lookup):
 
 
 def main():
-    from radar_core.storage.workspace import DatabaseWorkspace, hydrate_directory
+    from radar_core.storage.workspace import hydrate_directory
 
     revision = snapshot_revision({"schema": 1, "code": os.environ["GITHUB_SHA"],
                                   "run": os.environ["GITHUB_RUN_ID"],
@@ -57,20 +55,12 @@ def main():
             print(f"Restored {restored} missing Twitch category covers.")
     with tempfile.TemporaryDirectory(prefix="radar-twitch-series.") as temporary:
         frontend = Path(temporary) / "frontend"
-        # The flag is read from the same snapshot as the registry the projection uses.
         hydrate_directory(frontend, FRONTEND)
-        if views_store.views_mode(frontend) == "primary":
-            head = views_store.materialize(frontend)
-            project(frontend)
-            result = views_store.sync(frontend, payload_revision=revision, base_generation=head["generation"])
-            print("Twitch history projected in the database views source: "
-                  + " ".join(f"{key}={value}" for key, value in result.items()))
-            return
-        repository = DatabaseWorkspace(frontend, FRONTEND, disposable_workspace=True)
-        receipt = publish_with_retry(repository, project, paths=(SERIES_PATH, CLOSE_PATH),
-            message="data: project compact Twitch game history", input_revision=revision,
-            payload_revision=revision)
-        print(f"Published Twitch history to the database at {receipt.published_revision}.")
+        head = views_store.materialize(frontend)
+        project(frontend)
+        result = views_store.sync(frontend, payload_revision=revision, base_generation=head["generation"])
+        print("Twitch history projected in the database views source: "
+              + " ".join(f"{key}={value}" for key, value in result.items()))
 
 
 if __name__ == "__main__":

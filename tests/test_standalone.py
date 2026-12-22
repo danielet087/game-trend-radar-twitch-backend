@@ -18,7 +18,7 @@ PLATFORM = 'twitch'
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_publish_retry_preserves_concurrent_frontend_changes(mirror, tmp_path, monkeypatch, capsys):
+def test_publish_retry_preserves_concurrent_frontend_changes(production, tmp_path, monkeypatch, capsys):
     from radar_backend.jobs import publish_twitch
 
     snapshot = tmp_path/f'{PLATFORM}_live.json'
@@ -42,7 +42,7 @@ def test_publish_retry_preserves_concurrent_frontend_changes(mirror, tmp_path, m
         def stage_commit(self, paths, message):
             if not Raced.raced:
                 Raced.raced = True
-                fixtures.commit(mirror, {
+                fixtures.commit(production, {
                     fixtures.CATALOG: {"version": 2}, 'data/other-live.json': {"keep": True},
                     'data/twitch_tracking.json': concurrent_registry,
                     'data/twitch_steam_mapping.json': concurrent_mapping,
@@ -58,15 +58,18 @@ def test_publish_retry_preserves_concurrent_frontend_changes(mirror, tmp_path, m
     publish_twitch.main()
     output = capsys.readouterr().out
     assert 'attempt 2 succeeded on the latest snapshot' in output
-    saved = lambda path: fixtures.stored_json(mirror, path)  # noqa: E731
+    saved = lambda path: fixtures.stored_json(production, path)  # noqa: E731
     assert saved(fixtures.CATALOG) == {"version": 2}
     assert saved('data/other-live.json') == {"keep": True}
     assert saved(f'data/{PLATFORM}_live.json')['top_games'] == []
-    assert fixtures.last_change(mirror) == {
-        'data/twitch_live.json', 'data/twitch_history/2026-09-29.json', 'data/twitch_tracking.json',
-        'data/twitch_history_close/2026-09-29.json',
-        'data/twitch_steam_mapping.json', 'data/twitch_steam_discovery.json', 'data/twitch_series/index.json'}
-    assert len(saved('data/twitch_history/2026-09-29.json')['hours']) == 1
+    assert fixtures.last_change(production) == {
+        'data/twitch_live.json', 'data/twitch_tracking.json',
+        'data/twitch_steam_mapping.json', 'data/twitch_steam_discovery.json'}
+    history = 'data/twitch_history/2026-09-29.json'
+    # The first attempt already wrote the views; the retry found nothing left to write.
+    assert fixtures.head(production, fixtures.VIEWS)['generation'] == 2
+    assert {history, 'data/twitch_history_close/2026-09-29.json'} <= fixtures.last_change(production, fixtures.VIEWS)
+    assert len(fixtures.stored_json(production, history, fixtures.VIEWS)['hours']) == 1
     saved_registry = saved('data/twitch_tracking.json')
     assert set(saved_registry['games']) == {'1', '2'}
     assert saved_registry['updated_at'] == concurrent_registry['updated_at']
@@ -80,7 +83,7 @@ def test_publish_retry_preserves_concurrent_frontend_changes(mirror, tmp_path, m
     assert saved_discovery['updated_at'] == concurrent_discovery['updated_at']
     assert saved_latest['steam_discovery_state'] == saved_discovery
     publication = json.loads((tmp_path/'twitch_publication.json').read_text())
-    assert publication['published_revision'] == fixtures.head(mirror)['manifest_digest']
+    assert publication['published_revision'] == fixtures.head(production)['manifest_digest']
     assert f"Published Twitch snapshot to the database at {publication['published_revision']}." in output
     assert publication['attempts'] == 2
     assert publication['input_kind'] == 'legacy_collected_snapshot'

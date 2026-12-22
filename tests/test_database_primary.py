@@ -132,7 +132,6 @@ def test_cache_round_trip_uses_a_real_database_and_has_no_git_delivery(follower_
     assert twitch_followers.save({"123": row}, json_module=json)
     assert twitch_followers.load(json_module=json)["followers"] == {"123": row}
     assert fixtures.followers(follower_cache) == {"123": row}
-    assert primary_store.projection_pending(follower_cache, twitch_followers.SOURCE) == []
     head, files = primary_store.read_files(follower_cache, twitch_followers.SOURCE)
     assert "data/twitch_release_dates.json" in files
     assert head["generation"] == 2
