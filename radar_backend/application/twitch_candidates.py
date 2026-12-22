@@ -101,11 +101,12 @@ def category_metrics(
         after = cursor
     else:
         raise incomplete_error(f"Stream page limit reached for game {game_id}")
-    result = census_metrics(channels, counter_type=counter_type, median_fn=median_fn)
+    finished = timestamp(utcnow())
+    result = census_metrics(channels, counter_type=counter_type, median_fn=median_fn, measured_at=finished)
     result.update(
         {
             "measurement_started_at": started,
-            "measurement_finished_at": timestamp(utcnow()),
+            "measurement_finished_at": finished,
             "pagination_complete": True,
             "stream_pages": page_index + 1,
             "duplicate_broadcasters_removed": duplicates,

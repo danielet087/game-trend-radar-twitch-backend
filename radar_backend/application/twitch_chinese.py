@@ -6,7 +6,7 @@ from datetime import timedelta
 from requests import RequestException
 
 from radar_backend.domain.twitch_audience import (
-    CHINESE_DISCOVERY_MIN_VIEWERS, CHINESE_LANGUAGE_SOURCE, chinese_language, chinese_metrics,
+    CHINESE_DISCOVERY_MIN_VIEWERS, CHINESE_LANGUAGE_SOURCE, chinese_language, chinese_metrics, with_detail,
 )
 
 SCAN_ERRORS = (RuntimeError, RequestException)
@@ -110,7 +110,8 @@ def collect_chinese_audience(reader, rows, max_pages, *, stamp):
             grouped[stream["game_id"]].append(stream)
         for game_id, channels in grouped.items():
             rows[game_id]["audience_regions"] = {"zh": {
-                **chinese_metrics([stream["viewer_count"] for stream in channels]),
+                **with_detail(chinese_metrics([stream["viewer_count"] for stream in channels]), channels,
+                              measured_at=finished, languages=False),
                 "measurement_source": CHINESE_LANGUAGE_SOURCE,
                 "measurement_started_at": started,
                 "measurement_finished_at": finished,

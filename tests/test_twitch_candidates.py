@@ -245,6 +245,28 @@ def test_incomplete_formal_chinese_query_publishes_global_with_missing_regional_
     assert store_snapshot(payload, tmp_path)
 
 
+def test_formal_chinese_collection_keeps_the_new_totals_of_its_own_channels(tmp_path):
+    from radar_backend.adapters.twitch_snapshot import store_snapshot
+
+    world = [stream(1, 10, 7000), {**stream(1, 11, 40), "language": "en", "tags": ["Vtuber"]}]
+    regional = [
+        {**stream(1, 10, 6990), "started_at": timestamp(NOW - timedelta(minutes=30)), "tags": ["台灣", "Vtuber"]},
+        {**stream(1, 12, 15), "language": "zh-hk", "started_at": timestamp(NOW - timedelta(hours=5))},
+    ]
+    client = FakeClient([("games/top", page([game(1)])), ("streams", page(world)), ("streams", page(regional))])
+    payload = collect_candidates(
+        client_id="test", client_secret="test", client=client, now=NOW,
+        registry_path=registry(tmp_path), include_release_hints=False, include_chinese_collection=True,
+    )
+    row = payload["candidate_games"][0]
+    assert row["audience_detail"] == {"above": [2, 2], "new": [0, 0, None], "vtuber": [1, 40],
+                                      "languages": {"zh": [1, 7000], "en": [1, 40]}}
+    # The Chinese totals describe the channels of the language-filtered query.
+    assert row["audience_regions"]["zh"]["audience_detail"] == {
+        "above": [2, 1], "new": [1, 6990, 6990], "vtuber": [1, 6990]}
+    assert store_snapshot(payload, tmp_path)
+
+
 def test_confirmed_non_new_skipped_but_unknown_games_and_missing_igdb_are_kept(tmp_path):
     client = FakeClient([
         ("games/top", page([game(1), game(2), game(3), game(4), game(509658)])),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from statistics import median
 
@@ -15,6 +16,15 @@ CHINESE_LANGUAGE_SOURCE = "helix_language_filter"
 # hours saved before then keep the three older tiers.
 VIEWER_TIERS = (30, 50, 60, 100)
 LEGACY_VIEWER_TIERS = (30, 50, 100)
+# Four more totals of every census, kept since 2026-12 (see audience_detail).
+# The two small tiers sit beside VIEWER_TIERS, not inside: the pages tell the
+# stored tier lists apart by their length.
+SMALL_VIEWER_TIERS = (10, 20)
+NEW_STREAM = timedelta(hours=1)
+# A channel counts as a VTuber's when one of its stream tags contains one of
+# these, case ignored. Tags are the streamer's own words: only the totals are
+# kept, never a tag.
+VTUBER_TAG_PARTS = ("vtuber", "vstreamer", "버튜버", "ブイチューバー", "バーチャル", "虛擬", "虚拟")
 
 
 def streamer_counts_above_viewers(viewer_counts):
@@ -29,15 +39,107 @@ def tier_layout(counts):
     return next((tiers for tiers in (VIEWER_TIERS, LEGACY_VIEWER_TIERS) if len(tiers) == len(counts)), None)
 
 
-def valid_viewer_tiers(counts, *, viewers, streamers):
-    tiers = tier_layout(counts)
-    if (tiers is None
-            or not all(type(count) is int and 0 <= count <= streamers for count in counts)
+def _counts_fit(tiers, counts, *, viewers, streamers):
+    """Counts of channels above rising tiers that one census can hold."""
+    if (not all(type(count) is int and 0 <= count <= streamers for count in counts)
             or counts != sorted(counts, reverse=True)):
         return False
     minimum_viewers = sum((threshold - previous) * count
                           for threshold, previous, count in zip(tiers, (-1, *tiers), counts))
     return minimum_viewers <= viewers
+
+
+def valid_viewer_tiers(counts, *, viewers, streamers):
+    tiers = tier_layout(counts)
+    return tiers is not None and _counts_fit(tiers, counts, viewers=viewers, streamers=streamers)
+
+
+def _started(value):
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else None
+
+
+def _vtuber(stream):
+    tags = stream.get("tags")
+    return isinstance(tags, list) and any(
+        isinstance(tag, str) and any(part in tag.casefold() for part in VTUBER_TAG_PARTS) for tag in tags)
+
+
+def audience_detail(streams, *, measured_at, median_fn=median, languages=True):
+    """Four more totals of one census, which cannot be rebuilt later:
+
+    above      channels above each of SMALL_VIEWER_TIERS
+    new        channels that went live less than an hour before measured_at:
+               how many, their viewers, their median viewers
+    vtuber     channels with a VTuber tag: how many, their viewers
+    languages  broadcast language -> [channels, viewers] (worldwide only)
+
+    Totals only: nothing here names a channel, a title or a tag. None when
+    the census found no channel, so a stored block always describes a
+    channel or more.
+    """
+    streams = list(streams)
+    if not streams:
+        return None
+    finished = _started(measured_at)
+    counts = [stream["viewer_count"] for stream in streams]
+    fresh = [stream["viewer_count"] for stream in streams
+             if finished and (began := _started(stream.get("started_at"))) and finished - began < NEW_STREAM]
+    virtual = [stream["viewer_count"] for stream in streams if _vtuber(stream)]
+    detail = {
+        "above": [sum(viewers > tier for viewers in counts) for tier in SMALL_VIEWER_TIERS],
+        "new": [len(fresh), sum(fresh), median_fn(fresh) if fresh else None],
+        "vtuber": [len(virtual), sum(virtual)],
+    }
+    if languages:
+        totals = {}
+        for stream in streams:
+            entry = totals.setdefault(str(stream.get("language") or "other"), [0, 0])
+            entry[0] += 1
+            entry[1] += stream["viewer_count"]
+        detail["languages"] = dict(sorted(totals.items(), key=lambda item: (-item[1][1], item[0])))
+    return detail
+
+
+def valid_audience_detail(detail, *, viewers, streamers, tiers=None, languages=True):
+    """Whether the block fits the census beside it. ``tiers`` is that census's
+    streamer_counts_above_viewers, when it has one."""
+    def whole(value):
+        return type(value) is int and value >= 0
+
+    def part(values, size):
+        """[channels, their viewers, ...]: no channel and no viewer, or some of the census."""
+        return (isinstance(values, list) and len(values) == size and whole(values[0]) and whole(values[1])
+                and values[0] <= streamers and values[1] <= viewers and (values[0] > 0 or values[1] == 0))
+
+    if (not isinstance(detail, dict) or streamers < 1
+            or set(detail) != {"above", "new", "vtuber", *(("languages",) if languages else ())}):
+        return False
+    above, fresh, virtual = detail["above"], detail["new"], detail["vtuber"]
+    larger = tier_layout(tiers) or ()
+    if (not isinstance(above, list) or len(above) != len(SMALL_VIEWER_TIERS)
+            or not _counts_fit((*SMALL_VIEWER_TIERS, *larger), [*above, *(tiers if larger else ())],
+                               viewers=viewers, streamers=streamers)):
+        return False
+    if not part(fresh, 3) or not part(virtual, 2):
+        return False
+    middle = fresh[2]
+    if fresh[0] == 0 and middle is not None or fresh[0] > 0 and not (
+            type(middle) in (int, float) and math.isfinite(middle) and 0 <= middle <= fresh[1]):
+        return False
+    if languages:
+        totals = detail["languages"]
+        if (not isinstance(totals, dict)
+                or not all(isinstance(code, str) and 0 < len(code) <= 16 and isinstance(pair, list)
+                           and len(pair) == 2 and whole(pair[0]) and whole(pair[1]) and pair[0] > 0
+                           for code, pair in totals.items())
+                or sum(pair[0] for pair in totals.values()) != streamers
+                or sum(pair[1] for pair in totals.values()) != viewers):
+            return False
+    return True
 
 
 def chinese_language(value):
@@ -58,6 +160,13 @@ def chinese_metrics(viewer_counts, *, median_fn=median):
         "largest_stream_viewer_count": max(viewer_counts, default=0),
         "streamer_counts_above_viewers": streamer_counts_above_viewers(viewer_counts),
     }
+
+
+def with_detail(metrics, streams, *, measured_at, median_fn=median, languages=True):
+    """The census totals plus the audience_detail block, when a time is given and a channel was live."""
+    detail = audience_detail(streams, measured_at=measured_at, median_fn=median_fn,
+                             languages=languages) if measured_at else None
+    return {**metrics, "audience_detail": detail} if detail else metrics
 
 
 def _fresh_record(

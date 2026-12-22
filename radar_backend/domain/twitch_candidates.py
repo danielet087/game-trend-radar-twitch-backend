@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from radar_backend.domain.twitch_audience import chinese_channels, chinese_metrics, streamer_counts_above_viewers
+from radar_backend.domain.twitch_audience import (
+    chinese_channels, chinese_metrics, streamer_counts_above_viewers, with_detail,
+)
 from datetime import datetime
 from typing import Any
 
@@ -86,19 +88,24 @@ def accumulate_streams(channels, streams, game_id, *, incomplete_error):
     return duplicates
 
 
-def census_metrics(channels, *, counter_type, median_fn):
+def census_metrics(channels, *, counter_type, median_fn, measured_at=None):
+    """The totals of one complete census. With ``measured_at`` (the time the
+    census finished) each region that has a channel also gets its
+    audience_detail block."""
     counts = [row["viewer_count"] for row in channels.values()]
-    chinese = [row["viewer_count"] for row in chinese_channels(channels.values())]
+    chinese = chinese_channels(channels.values())
     languages = counter_type((str(row.get("language") or "other") for row in channels.values()))
-    return {
+    return with_detail({
         "viewer_count": sum(counts),
         "streamer_count": len(counts),
         "median_viewer_count": median_fn(counts) if counts else None,
         "largest_stream_viewer_count": max(counts, default=0),
         "streamer_counts_above_viewers": streamer_counts_above_viewers(counts),
         "language_streamers": dict(languages.most_common()),
-        "audience_regions": {"zh": chinese_metrics(chinese, median_fn=median_fn)},
-    }
+        "audience_regions": {"zh": with_detail(
+            chinese_metrics([row["viewer_count"] for row in chinese], median_fn=median_fn), chinese,
+            measured_at=measured_at, median_fn=median_fn, languages=False)},
+    }, channels.values(), measured_at=measured_at, median_fn=median_fn)
 
 
 # IGDB's date formats (release_dates.date_format, or the older category code).
