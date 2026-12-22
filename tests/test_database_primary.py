@@ -190,7 +190,8 @@ def test_archive_and_projection_workflows_read_the_database_without_a_frontend_c
 
 def test_credential_expiry_checks_only_the_credentials_the_pipeline_still_uses():
     text = workflow("credential-expiry.yml")
-    assert "turso TURSO_AUTH_TOKEN" in text and "github " not in text
+    checked = [line.strip() for line in text.split("credentials: |\n", 1)[1].splitlines()]
+    assert checked == ["turso TURSO_AUTH_TOKEN", "github FRONTEND_READ_TOKEN", "cloudflare CLOUDFLARE_API_TOKEN"]
 
 
 def test_igdb_workflow_reads_and_publishes_only_the_database():
