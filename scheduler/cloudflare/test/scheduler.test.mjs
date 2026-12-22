@@ -50,14 +50,16 @@ function fixture({ runs = [], active = {}, activeWorkflows = {}, jobs = [], bloc
       return json({ id: 45678, state: "active", path: `.github/workflows/${workflow === "369223512" ? "collect.yml" : workflow}` });
     }
     const workflow = url.pathname.split("/").at(-2);
+    const own = (list) => list.map((item) => item.head_repository === undefined ? { ...item, head_repository: { full_name: url.pathname.split("/").slice(2, 4).join("/") } } : item);
+    assert.equal(url.searchParams.get("actor"), "danielet087");
     const status = url.searchParams.get("status");
     if (status) {
       const matching = activeWorkflows[workflow]?.[status] || active[status] || [];
-      return json({ total_count: matching.length, workflow_runs: matching.slice(0, 1) });
+      return json({ total_count: matching.length, workflow_runs: own(matching.slice(0, Number(url.searchParams.get("per_page")))) });
     }
     const page = Number(url.searchParams.get("page"));
     const pageSize = Number(url.searchParams.get("per_page"));
-    return json({ total_count: runs.length, workflow_runs: runs.slice((page - 1) * pageSize, page * pageSize) });
+    return json({ total_count: runs.length, workflow_runs: own(runs.slice((page - 1) * pageSize, page * pageSize)) });
   };
   return { fetchImpl, requests, posts: () => requests.filter(({ options }) => options.method === "POST") };
 }
@@ -1053,4 +1055,34 @@ test("a :45 check starts nothing after a :17 run of any result, while one runs, 
   assert.equal((await hourlyAt(late, "2026-12-10T21:01:00+08:00", "frontend_insights", "2026-12-10T20:45:00+08:00"))[0].reason,
     "stale_cron_delivery");
   assert.equal(late.posts().length, 0);
+});
+
+// Anyone can open a pull request whose run is listed under the same workflow,
+// with a title and branch name of their choice (security fix 2026-12-22).
+for (const [label, head_repository] of [["a fork", { full_name: "outsider/fork" }], ["a deleted fork", null]]) {
+  test(`runs from ${label} never count as this repository's runs`, async () => {
+    const outside = { event: "pull_request", conclusion: "action_required", head_repository };
+    const when = label === "a fork" ? "2026-12-24T14:00:00+08:00" : "2026-12-24T15:00:00+08:00";
+    const named = fixture({ runs: [run(iso(when), outside)] });
+    assert.equal((await check(named, when)).find((item) => item.job_id === "steam_catchup").action, "dispatch");
+    assert.equal(named.posts().length, 1);
+
+    const hour = label === "a fork" ? "2026-12-24T16:05:30+08:00" : "2026-12-24T17:05:30+08:00";
+    const twice = fixture({ runs: [1, 2].map((id) => run(iso(hour), { ...outside, id })) });
+    assert.equal((await check(twice, hour)).find((item) => item.job_id === "twitch").reason, "missing_published_collection");
+
+    const later = label === "a fork" ? "2026-12-24T18:05:30+08:00" : "2026-12-24T19:05:30+08:00";
+    const hanging = fixture({ active: { in_progress: [run(iso(later), { ...outside, status: "in_progress", conclusion: null })] } });
+    assert.equal((await check(hanging, later)).find((item) => item.job_id === "twitch").action, "dispatch");
+  });
+}
+
+test("the repository's own run still blocks a second dispatch when others are listed first", async () => {
+  const when = "2026-12-24T20:05:30+08:00";
+  const own = run(iso(when), { id: 9, status: "in_progress", conclusion: null });
+  const outside = [1, 2, 3].map((id) => ({ ...own, id, head_repository: { full_name: "outsider/fork" } }));
+  const api = fixture({ active: { in_progress: [...outside, own] } });
+  const result = (await check(api, when)).find((item) => item.job_id === "twitch");
+  assert.deepEqual([result.reason, result.run_id], ["workflow_active", 9]);
+  assert.equal(api.posts().length, 0);
 });

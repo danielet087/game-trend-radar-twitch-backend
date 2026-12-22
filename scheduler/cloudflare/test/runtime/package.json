@@ -6,7 +6,7 @@
     "test": "node --test worker-runtime.test.mjs"
   },
   "devDependencies": {
-    "miniflare": "5.20260926.1-alpha"
+    "miniflare": "5.20261217.1"
   },
   "engines": {
     "node": ">=22"
