@@ -112,14 +112,26 @@ jobs:
           TARGET_SLOT: ${{ steps.guard.outputs.target_slot }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
         run: python -m scripts.publish --output-dir output --target-slot "$TARGET_SLOT" --trigger-source "$TRIGGER_SOURCE"
-      - name: Preserve collected data or failure diagnostics
-        if: always() && steps.guard.outputs.should_collect == 'true' && hashFiles('nintendo/output/*.json') != ''
+      # Anyone with a GitHub account can download this repository's attachments,
+      # so the candidate ledger is attached only when the run failed, for one day.
+      - name: Keep the collection receipts
+        if: always() && steps.guard.outputs.should_collect == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: nintendo-catalog-${{ github.run_attempt }}
-          path: nintendo/output/*.json
-          if-no-files-found: error
+          name: nintendo-receipts-${{ github.run_attempt }}
+          path: |
+            nintendo/output/nintendo_refresh_status.json
+            nintendo/output/publication_summary.json
+          if-no-files-found: ignore
           retention-days: 14
+      - name: Keep the unpublished data for recovery
+        if: failure() && steps.guard.outputs.should_collect == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: nintendo-recovery-${{ github.run_attempt }}
+          path: nintendo/output/*.json
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Summarize IGDB console collection
         if: always() && hashFiles('nintendo/output/nintendo_upcoming.json') != ''
         run: |

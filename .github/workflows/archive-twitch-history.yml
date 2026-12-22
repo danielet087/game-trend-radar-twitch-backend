@@ -3,7 +3,8 @@ run-name: "Archive Twitch history | keep=${{ inputs.keep_days || 3 }}d | prune=$
 
 # Raw day files are the complete hourly record and were most of the published
 # site. Each finished day (older than the newest keep_days Taipei days) is
-# first copied to a monthly GitHub Release, verified after upload and listed in
+# first copied to a monthly draft GitHub Release (never publish it: a draft is
+# what keeps the raw records private), verified after upload and listed in
 # its manifest. Then the site drops each archived day whose bytes match the
 # manifest, whose archived copy verifies again and whose closing view exists.
 # Both jobs read and change the database: the database-only views source since
@@ -79,6 +80,9 @@ jobs:
     if: (inputs.prune || 'apply') != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # GitHub shows draft releases only to a token that can write.
+    permissions:
+      contents: write
     # Shares the Twitch publication lane with the hourly collector.
     concurrency:
       group: twitch-live-publish

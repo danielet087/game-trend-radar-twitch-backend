@@ -1,10 +1,12 @@
 """The archive must hold a verified copy of every finished day before pruning."""
 import gzip
 import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from scripts.archive_twitch_history import MANIFEST, archive, finished_days
+from scripts.archive_twitch_history import MANIFEST, Releases, archive, finished_days
 from tests import database as fixtures
 
 
@@ -138,3 +140,54 @@ def test_an_empty_history_archives_nothing(database):
     fixtures.seed(database, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
     report = _archive_database(MemoryReleases(), 3)
     assert report["archived"] == [] and report["source"] == "frontend"
+
+
+class GhReleases(Releases):
+    """The real class on a fake gh: drafts are in the listing only."""
+    def __init__(self, listing=()):
+        super().__init__("owner/archive")
+        self.listing, self.files, self.calls, self.broken = list(listing), {}, [], False
+
+    def _gh(self, *args, text=True):
+        self.calls.append(args)
+        if self.broken:
+            return SimpleNamespace(returncode=1, stdout="" if text else b"")
+        if args[:2] == ("release", "create"):
+            self.listing.append({"tag_name": args[2], "assets": []})
+        if args[0] == "api" and "/assets/" in args[-1]:
+            return SimpleNamespace(returncode=0, stdout=self.files[int(args[-1].rsplit("/", 1)[1])])
+        return SimpleNamespace(returncode=0, stdout="".join(json.dumps(release) + "\n" for release in self.listing))
+
+
+def test_a_new_month_is_a_draft_and_is_created_once():
+    releases = GhReleases()
+    releases.ensure("twitch-history-2026-12", "2026-12")
+    releases.ensure("twitch-history-2026-12", "2026-12")
+    created = [call for call in releases.calls if call[:2] == ("release", "create")]
+    assert len(created) == 1 and "--draft" in created[0]
+
+
+def test_a_failed_request_is_never_read_as_a_missing_month_or_file(tmp_path):
+    releases = GhReleases([{"tag_name": "twitch-history-2026-12", "assets": [{"id": 7, "name": MANIFEST}]}])
+    releases.files[7] = b"{}"
+    assert releases.download("twitch-history-2026-12", MANIFEST, tmp_path) == b"{}"
+    assert (tmp_path / MANIFEST).read_bytes() == b"{}"
+    assert releases.download("twitch-history-2026-12", "2026-12-01.json.gz", tmp_path) is None
+    releases.broken = True
+    with pytest.raises(RuntimeError):
+        releases.ensure("twitch-history-2026-12", "2026-12")
+    with pytest.raises(RuntimeError):
+        releases.download("twitch-history-2026-12", MANIFEST, tmp_path)
+    assert not any(call[:2] == ("release", "create") for call in releases.calls)
+
+
+def test_two_releases_for_one_month_stop_the_archive():
+    month = {"tag_name": "twitch-history-2026-12", "assets": []}
+    with pytest.raises(RuntimeError):
+        GhReleases([month, month]).ensure("twitch-history-2026-12", "2026-12")
+
+
+def test_both_archive_jobs_can_see_drafts():
+    path = Path(__file__).resolve().parents[1] / ".github/workflows/archive-twitch-history.yml"
+    jobs = path.read_text(encoding="utf-8").split("\njobs:\n")[1].split("\n  prune:\n")
+    assert len(jobs) == 2 and all("permissions:\n      contents: write\n" in job for job in jobs)
