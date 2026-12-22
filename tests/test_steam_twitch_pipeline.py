@@ -167,10 +167,10 @@ def test_mapping_and_sources_are_archived_with_real_observation_and_receipt(tmp_
     assert saved[0]["steam_matches"] == payload["tracked_games"][0]["steam_matches"]
 
 
-def test_production_workflow_loads_dual_inputs_and_module_push_bootstraps_only():
+def test_production_workflow_loads_dual_inputs_and_only_a_dispatch_starts_it():
     text = (Path(__file__).resolve().parents[1] / ".github/workflows/collect.yml").read_text()
-    assert not re.search(r"^  schedule:", text, re.MULTILINE)
-    assert re.search(r"\n  push:\n    branches: \[main\]\n    paths:\n      - 'requirements-core.txt'\n      - 'collectors/steam_twitch_mapping.py'\n      - 'collectors/twitch_steam_discovery.py'\n  workflow_dispatch:", text)
+    assert re.search(r"\non:\n  workflow_dispatch:\n    inputs:\n", text)
+    assert not re.search(r"^  (schedule|push|workflow_run):", text, re.MULTILINE)
     load = next(line for line in text.splitlines() if "run: python -m scripts.load_twitch_tracking" in line)
     collect = next(line for line in text.splitlines() if "run: python -m scripts.update_twitch" in line)
     assert "--steam-output output/steam_catalog_input.json" in load
@@ -179,4 +179,10 @@ def test_production_workflow_loads_dual_inputs_and_module_push_bootstraps_only()
     assert "--steam-catalog output/steam_catalog_input.json" in collect
     assert "--steam-mapping output/twitch_steam_mapping_input.json" in collect
     assert "--steam-discovery output/twitch_steam_discovery_input.json" in collect
-    assert "FORCE_COLLECTION: ${{ inputs.force || github.event_name == 'push' || false }}" in text
+    assert "FORCE_COLLECTION: ${{ inputs.force || false }}" in text
+
+
+def test_a_merge_starts_only_the_tests():
+    workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+    started = {path.name for path in workflows.glob("*.yml") if re.search(r"^  push:", path.read_text(), re.MULTILINE)}
+    assert started == {"test.yml"}

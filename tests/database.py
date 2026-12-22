@@ -30,7 +30,10 @@ FRONTEND_SEED = {
     CATALOG: b'{"version": 1}\n',
     data_home.FLAG: data_home.document(site="database", git_projection=False),
 }
-VIEWS_FLAG = views.flag_document(generation=1, files=1, raw_bytes=73, moved_at="2026-11-18T00:00:00Z")
+# The record of the 2026-11-18 move. No job reads it any more, but production still
+# holds it (the site deploy may read it), so publications must leave it alone.
+VIEWS_FLAG_PATH = "data/publication/twitch_views.json"
+VIEWS_FLAG = b'{"schema_version": 1, "home": "database", "source": "%s"}\n' % VIEWS.encode()
 EMPTY_INDEX = b'{"games":{},"months":{},"schema_version":1,"timezone":"Asia/Taipei"}\n'
 VIEWS_SEED = {views.INDEX: EMPTY_INDEX}
 TWITCH_SEED = {"data/twitch_release_dates.json": b'{"schema_version":1,"records":{}}'}
@@ -60,13 +63,7 @@ def seed(client, source, files):
 
 def seed_production(client, files=None):
     """Both Twitch publication sources as production holds them: the views moved out."""
-    seed(client, FRONTEND, {**FRONTEND_SEED, views.FLAG: VIEWS_FLAG, **(files or {})})
-    seed(client, VIEWS, VIEWS_SEED)
-
-
-def seed_mirror(client, files=None):
-    """The stage before the move (and after --restore): the views are frontend documents."""
-    seed(client, FRONTEND, {**FRONTEND_SEED, **(files or {})})
+    seed(client, FRONTEND, {**FRONTEND_SEED, VIEWS_FLAG_PATH: VIEWS_FLAG, **(files or {})})
     seed(client, VIEWS, VIEWS_SEED)
 
 
@@ -94,16 +91,6 @@ def last_change(client, source=FRONTEND):
     row = client.execute("SELECT change_manifest_json, deleted_json FROM radar_operations "
                          "WHERE source_id=? ORDER BY generation DESC, rowid DESC LIMIT 1", (source,))[0]
     return set(json.loads(row["change_manifest_json"])) | set(json.loads(row["deleted_json"]))
-
-
-def commits(client, source=FRONTEND):
-    """Everything publications left in a source, for comparing two writers."""
-    current, files = primary_store.read_files(client, source)
-    operations = [(row["operation_id"], row["payload_revision"], row["change_manifest_json"],
-                   row["deleted_json"], row["delivery_target"], row["generation"])
-                  for row in client.execute("SELECT * FROM radar_operations WHERE source_id=? "
-                                            "ORDER BY generation, rowid", (source,))]
-    return (current["generation"], current["revision"], current["manifest_digest"]), files, operations
 
 
 def workspace(parent, kind=DatabaseWorkspace):

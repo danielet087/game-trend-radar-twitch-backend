@@ -6,9 +6,6 @@ run-name: "IGDB console catalog | slot=${{ inputs.target_slot || 'manual' }} | $
 # Publication writes only the database (no Git clone or push).
 # Large candidate ledgers use compact JSON; public cards remain a small catalog.
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/collect-nintendo.yml']
   workflow_dispatch:
     inputs:
       target_slot:
@@ -81,7 +78,7 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TARGET_SLOT: ${{ inputs.target_slot }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
-          FORCE_COLLECTION: ${{ inputs.force || github.event_name == 'push' || false }}
+          FORCE_COLLECTION: ${{ inputs.force || false }}
         run: |
           args=(--target-slot "$TARGET_SLOT" --trigger-source "$TRIGGER_SOURCE")
           if [ "$FORCE_COLLECTION" = 'true' ]; then args+=(--force); fi

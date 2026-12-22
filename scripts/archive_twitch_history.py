@@ -10,9 +10,8 @@ so the manifest only lists days that can be restored byte for byte. An archived
 day is replaced only by a file that keeps every archived hour, so a day file
 recreated with fewer hours can never shrink its archived copy.
 
-The day files are read from the database: from the database-only views source
-once the Twitch views flag has moved them, before that from the frontend
-source. With --history they come from a local folder instead.
+The day files are read from the database-only views source. With --history they
+come from a local folder instead.
 """
 from __future__ import annotations
 
@@ -185,27 +184,16 @@ def archive(history: Path, releases, *, keep_days: int = KEEP_DAYS) -> dict:
 
 
 def _archive_database(releases, keep_days: int) -> dict:
-    """Read the day files from wherever the Twitch views flag says they live."""
-    from radar_core.storage import primary
+    """Read the day files from the database-only views source."""
     from radar_backend.state import twitch_views_store as views_store
 
     history = "data/twitch_history/"
     with tempfile.TemporaryDirectory(prefix="twitch-history-views.") as temporary:
         root = Path(temporary)
-        if views_store.mode_in_database() == "primary":
-            head, source = views_store.read_into(root, (history,)), "database"
-        else:
-            # Before the move the day files are part of the frontend source.
-            head, files = primary.read_files(views_store.REPOSITORY, paths=(history,),
-                                             branch=views_store.FRONTEND_BRANCH)
-            for path, raw in files.items():
-                target = root / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(raw)
-            source = "frontend"
+        head = views_store.read_into(root, (history,))
         (root / history).mkdir(parents=True, exist_ok=True)
         report = archive(root / history, releases, keep_days=keep_days)
-    return {**report, "source": source, "generation": head["generation"]}
+    return {**report, "source": "database", "generation": head["generation"]}
 
 
 def main(argv=None) -> int:

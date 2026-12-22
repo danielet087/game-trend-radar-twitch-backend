@@ -5,14 +5,6 @@ run-name: "Collect Twitch | slot=${{ inputs.target_slot || 'automatic' }} | ${{ 
 # Delayed starts keep actual measurement times.
 # CI tests run separately and do not call the live API.
 on:
-  # Verify shared-core or mapping deployments once using the regular collection
-  # pipeline; data-only commits never trigger this path.
-  push:
-    branches: [main]
-    paths:
-      - 'requirements-core.txt'
-      - 'collectors/steam_twitch_mapping.py'
-      - 'collectors/twitch_steam_discovery.py'
   workflow_dispatch:
     inputs:
       target_slot:
@@ -90,7 +82,7 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TARGET_SLOT: ${{ inputs.target_slot }}
           TRIGGER_SOURCE: ${{ inputs.trigger_source || 'manual' }}
-          FORCE_COLLECTION: ${{ inputs.force || github.event_name == 'push' || false }}
+          FORCE_COLLECTION: ${{ inputs.force || false }}
         run: python -m scripts.collection_guard
       - name: Load consistent observation list and Steam mapping/intake inputs
         if: steps.guard.outputs.should_collect == 'true'
@@ -129,10 +121,8 @@ jobs:
         if: steps.guard.outputs.should_collect == 'true'
         env:
           # One commit to the frontend source in the database; nothing is cloned
-          # or pushed. The Twitch views follow data/publication/twitch_views.json
-          # in that source: since the move they are read from and written to
-          # their own database-only source
-          # (radar_backend/state/twitch_views_store.py).
+          # or pushed. The Twitch views are read from and written to their own
+          # database-only source (radar_backend/state/twitch_views_store.py).
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         run: |

@@ -2,12 +2,11 @@
 from copy import deepcopy
 import itertools
 import json
-import subprocess
 import sys
 
 import pytest
 
-from radar_core.publication import PublicationError, SubprocessGitRepository, snapshot_revision
+from radar_core.publication import PublicationError, snapshot_revision
 from radar_core.storage import primary
 from radar_core.storage import workspace as workspace_module
 from radar_core.storage.sql import StorageError
@@ -93,8 +92,9 @@ def test_one_commit_holds_census_state_and_bound_receipt_and_the_views_go_to_the
     assert receipt.payload_revision == snapshot_revision(source)
     assert fixtures.last_change(production) == FRONTEND_DOCUMENTS
     assert fixtures.last_change(production, fixtures.VIEWS) == VIEW_DOCUMENTS
-    # Since the move no view is a frontend document, and nothing waits for a Git push.
+    # No view is a frontend document, the record of their move stays, and nothing waits for a Git push.
     assert not any(views.is_view(path) for path in head["manifest"])
+    assert fixtures.stored(production)[fixtures.VIEWS_FLAG_PATH] == fixtures.VIEWS_FLAG
     assert production.execute("SELECT DISTINCT delivery_target FROM radar_operations") == [
         {"delivery_target": "database_only"}]
     status = fixtures.stored_json(production, STATUS)
@@ -112,15 +112,6 @@ def test_one_commit_holds_census_state_and_bound_receipt_and_the_views_go_to_the
     assert latest["steam_discovery_state"] == fixtures.stored_json(production, DISCOVERY)
     assert fixtures.stored(production)[fixtures.CATALOG] == fixtures.FRONTEND_SEED[fixtures.CATALOG]
     assert fixtures.stored_json(production, DAY, fixtures.VIEWS)["date"] == "2026-09-29"
-
-
-def test_before_the_move_the_views_are_published_with_the_census_and_mirrored(mirror, tmp_path, capsys):
-    receipt = publish_snapshot(durable_payload(), fixtures.workspace(tmp_path))
-    assert receipt.published_revision == fixtures.head(mirror)["manifest_digest"]
-    assert fixtures.last_change(mirror) == FRONTEND_DOCUMENTS | VIEW_DOCUMENTS
-    published = {path: raw for path, raw in fixtures.stored(mirror).items() if views.is_view(path)}
-    assert set(published) == VIEW_DOCUMENTS and fixtures.stored(mirror, fixtures.VIEWS) == published
-    assert "TWITCH_VIEWS mirror status=written" in capsys.readouterr().out
 
 
 def test_a_repeated_batch_is_one_operation_at_the_same_revision(production, tmp_path):
@@ -148,11 +139,8 @@ def test_late_publication_preserves_newest_latest_receipt_and_foreign_history(pr
     assert tracking["updated_at"] == newer["generated_at"]
 
 
-@pytest.mark.parametrize("stage", ["production", "mirror"])
-def test_a_concurrent_writer_makes_the_same_frozen_source_merge_into_the_freshest_documents(
-    request, tmp_path, stage,
-):
-    database = request.getfixturevalue(stage)
+def test_a_concurrent_writer_makes_the_same_frozen_source_merge_into_the_freshest_documents(production, tmp_path):
+    database = production
     source = durable_payload()
     frozen_revision = snapshot_revision(source)
     newer_tracking = tracking_state("2", at="2026-09-28T18:25:00Z")
@@ -184,7 +172,7 @@ def test_endless_contention_never_publishes_a_receipt(production, tmp_path):
     assert not FRONTEND_DOCUMENTS & set(head["manifest"])
 
 
-def test_legacy_revision_is_explicit_and_does_not_claim_collection_inputs(mirror, tmp_path):
+def test_legacy_revision_is_explicit_and_does_not_claim_collection_inputs(production, tmp_path):
     source = scheduled_snapshot()
     payload_hash = snapshot_revision(source)
     revision = input_revision(source)
@@ -195,7 +183,7 @@ def test_legacy_revision_is_explicit_and_does_not_claim_collection_inputs(mirror
     assert receipt["input_revision"] == revision
 
 
-def test_recovery_snapshot_is_read_once_before_destination_retry(mirror, tmp_path):
+def test_recovery_snapshot_is_read_once_before_destination_retry(production, tmp_path):
     source = tmp_path / "source.json"
     source.write_text(json.dumps(durable_payload()))
     frozen = freeze_snapshot(source)
@@ -428,20 +416,22 @@ def test_ambiguous_destination_json_never_gets_overwritten_or_acknowledged(
     assert fixtures.stored(production, source)[owned_path] == damaged
 
 
-@pytest.mark.parametrize("owned_path", [LIVE, DAY, STATUS, TRACKING, MAPPING, DISCOVERY])
+@pytest.mark.parametrize("owned_path", [LIVE, STATUS, TRACKING, MAPPING, DISCOVERY])
 @pytest.mark.parametrize("invalid_member", INVALID_MEMBERS)
-def test_the_merge_preflight_rejects_ambiguous_json_in_its_folder(mirror, tmp_path, owned_path, invalid_member):
+def test_the_merge_preflight_rejects_ambiguous_json_in_its_folder(production, tmp_path, owned_path, invalid_member):
     newer = durable_payload()
     merge_frozen_snapshot(newer, tmp_path, source_revision=input_revision(newer),
                           payload_revision=snapshot_revision(newer))
     damaged = corrupt((tmp_path / owned_path).read_bytes(), invalid_member)
     (tmp_path / owned_path).write_bytes(damaged)
-    files = {path: path.read_bytes() for path in tmp_path.rglob("*.json")}
+    held = lambda: {path: path.read_bytes() for path in tmp_path.rglob("*.json")  # noqa: E731
+                    if not views.is_view(path.relative_to(tmp_path).as_posix())}
+    files, before = held(), heads(production)
     incoming = later_payload()
     with pytest.raises(ValueError):
         merge_frozen_snapshot(incoming, tmp_path, source_revision=input_revision(incoming),
                               payload_revision=snapshot_revision(incoming))
-    assert {path: path.read_bytes() for path in tmp_path.rglob("*.json")} == files
+    assert held() == files and heads(production) == before
 
 
 def test_duplicate_history_hours_cannot_delete_a_newer_saved_observation(production, tmp_path):
@@ -471,7 +461,7 @@ def test_corrupt_history_outside_incoming_day_stops_before_any_rewrite(productio
     assert STATUS not in fixtures.head(production)["manifest"]
 
 
-def test_owned_json_symlink_is_rejected_before_merge_can_write_outside(tmp_path):
+def test_owned_json_symlink_is_rejected_before_merge_can_write_outside(production, tmp_path):
     frontend = tmp_path / "frontend"
     (frontend / "data").mkdir(parents=True)
     outside = tmp_path / "outside.json"
@@ -484,63 +474,3 @@ def test_owned_json_symlink_is_rejected_before_merge_can_write_outside(tmp_path)
                               payload_revision=snapshot_revision(payload))
     assert outside.read_text() == raw
     assert not (frontend / STATUS).exists()
-
-
-def git(cwd, *args):
-    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
-                   cwd=cwd, check=True, capture_output=True)
-
-
-def compare_publishers(root, monkeypatch, seed, steps):
-    """Run the same publications through the old publisher and the new one.
-
-    Until 2026-12-03 every job published through a fresh clone of the frontend
-    repository (code only since 11-25) bridged to the database; now through a
-    DatabaseWorkspace. Each step receives a function that makes its repository.
-    Two identically seeded databases must end with the same commits in both
-    sources. Returns the receipts each publisher gave, as dictionaries.
-    """
-    remote, code = root / "remote.git", root / "code"
-    git(root, "init", "--bare", "--initial-branch=main", str(remote))
-    git(root, "init", "--initial-branch=main", str(code))
-    (code / "README.md").write_text("application code only\n")
-    git(code, "add", ".")
-    git(code, "commit", "-m", "initial")
-    git(code, "push", str(remote), "HEAD:main")
-    through_git, through_workspace = fixtures.new_database(), fixtures.new_database()
-    seed(through_git)
-    seed(through_workspace)
-    current, clones = {}, itertools.count(1)
-    monkeypatch.setattr(primary, "client", lambda: current["database"])
-
-    def bridged_clone():
-        checkout = root / f"checkout-{next(clones)}"
-        git(root, "clone", str(remote), str(checkout))
-        return SubprocessGitRepository(checkout, disposable_checkout=True,
-                                       primary=primary.GitPrimary(fixtures.FRONTEND, through_git))
-
-    current["database"] = through_git
-    old = [step(bridged_clone).to_dict() for step in steps]
-    current["database"] = through_workspace
-    new = [step(lambda: fixtures.workspace(root)).to_dict() for step in steps]
-    for source in (fixtures.FRONTEND, fixtures.VIEWS):
-        assert fixtures.commits(through_git, source) == fixtures.commits(through_workspace, source)
-    generation = fixtures.head(through_workspace)["generation"]
-    through_git.close()
-    through_workspace.close()
-    return old, new, generation
-
-
-@pytest.mark.parametrize("seed", [fixtures.seed_production, fixtures.seed_mirror], ids=["after-the-move", "before-the-move"])
-def test_the_database_workspace_writes_what_the_git_publisher_wrote(tmp_path, monkeypatch, seed):
-    """Both publishers leave the same commits in both sources, hour after hour."""
-    batches = [durable_payload(), later_payload(), durable_payload()]
-    old, new, generation = compare_publishers(tmp_path, monkeypatch, seed, [
-        lambda repository, batch=batch: publish_snapshot(deepcopy(batch), repository()) for batch in batches])
-    assert old[:2] == new[:2] and all(receipt["changed"] for receipt in new[:2])
-    # The third batch repeats the first and writes nothing. The bridge reported
-    # whether its checkout received files; the workspace reports whether the
-    # source changed. Everything else in the receipt is the same.
-    assert new[2]["changed"] is False
-    assert {**old[2], "changed": False} == new[2]
-    assert generation == 3  # two commits after the seed

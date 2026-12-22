@@ -21,9 +21,6 @@ from radar_backend.adapters.twitch_snapshot import (
 PUBLICATION_PATHS = (
     "data/twitch_live.json", "data/twitch_history/", SERIES_PATH, CLOSE_PATH,
     STATUS_PATH, TRACKING_PATH, MAPPING_PATH, DISCOVERY_PATH, PROFILES_PATH,
-    # Owned only so each attempt reads the flag from the same database
-    # snapshot as everything else; the merge never changes it.
-    views_store.FLAG,
 )
 
 
@@ -105,37 +102,21 @@ def _census(payload: dict[str, Any]) -> dict[str, Any]:
 
 def merge_frozen_snapshot(
     payload: dict[str, Any], frontend: Path, *, source_revision: str, payload_revision: str,
-    views_mode: str | None = None,
 ) -> None:
-    """Merge, then keep the database copy of the Twitch views in step.
+    """Merge, and write the Twitch views back to their own database source.
 
     ``frontend`` is a folder holding the frontend source's newest snapshot. The
-    stage comes from the views flag in that snapshot unless a test passes it.
-    In primary mode the views come from and return to the views source
-    (compare-and-swap on the generation that was read) and leave the folder, so
-    the frontend commit carries only the other files.
+    views come from and return to the views source (compare-and-swap on the
+    generation that was read) and leave the folder, so the frontend commit
+    carries only the other files.
     """
-    if views_mode is None:
-        views_mode = views_store.views_mode(frontend)
-    if views_mode not in views_store.MODES:
-        raise ValueError("Unknown Twitch views mode")
-    if views_mode == "primary":
-        head = views_store.materialize(frontend)
+    head = views_store.materialize(frontend)
     _merge(payload, frontend, source_revision=source_revision, payload_revision=payload_revision)
-    if views_mode == "primary":
-        result = views_store.sync(frontend, payload_revision=payload_revision,
-                                  base_generation=head["generation"])
-        removed = views_store.remove_local(frontend)
-        print("TWITCH_VIEWS primary " + " ".join(f"{key}={value}" for key, value in result.items())
-              + f" read_generation={head['generation']} kept_out_of_frontend={removed}")
-    else:
-        try:
-            result = views_store.sync(frontend, payload_revision=payload_revision)
-        except Exception as error:  # The frontend copy stays authoritative.
-            code = getattr(error, "code", type(error).__name__)
-            print(f"::warning::Twitch views mirror not updated ({code}); the next hour copies every difference again.")
-        else:
-            print("TWITCH_VIEWS mirror " + " ".join(f"{key}={value}" for key, value in result.items()))
+    result = views_store.sync(frontend, payload_revision=payload_revision,
+                              base_generation=head["generation"])
+    removed = views_store.remove_local(frontend)
+    print("TWITCH_VIEWS " + " ".join(f"{key}={value}" for key, value in result.items())
+          + f" read_generation={head['generation']} kept_out_of_frontend={removed}")
 
 
 def _merge(
@@ -179,7 +160,6 @@ def _merge(
 
 def publish_snapshot(
     payload: dict[str, Any], repository, *, max_attempts: int = 5,
-    views_mode: str | None = None,
 ) -> PublicationReceipt:
     """Freeze the source so retries only merge into the newest snapshot and commit it.
 
@@ -194,7 +174,6 @@ def publish_snapshot(
         repository,
         lambda frontend: merge_frozen_snapshot(
             frozen, frontend, source_revision=source_revision, payload_revision=payload_revision,
-            views_mode=views_mode,
         ),
         paths=PUBLICATION_PATHS,
         message="data: update twitch live metrics",

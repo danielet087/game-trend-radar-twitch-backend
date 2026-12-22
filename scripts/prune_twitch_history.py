@@ -10,11 +10,8 @@ one only when all of these hold:
 Any other day stays and is reported. The 24-hour chart reads only the newest
 days, series keep the long history, and the archive keeps every raw byte.
 
-Once the Twitch views flag in the frontend source moves the views to the
-database, the same rules run against the database-only views source and the
-removal is a compare-and-swap on the generation that was checked. Before the
-move the day files are part of the frontend source, and the removal is a
-publication on its newest database snapshot.
+The rules run against the database-only views source, and the removal is a
+compare-and-swap on the generation that was checked.
 """
 from __future__ import annotations
 
@@ -96,16 +93,9 @@ def plan(frontend: Path, verifier: Verifier, keep_days: int = KEEP_DAYS) -> dict
     return report
 
 
-def prune(frontend: Path, verifier: Verifier, keep_days: int = KEEP_DAYS) -> dict:
-    report = plan(frontend, verifier, keep_days)
-    for day in report["remove"]:
-        (frontend / HISTORY_PATH / f"{day}.json").unlink()
-    return report
-
-
 def prune_database(verifier: Verifier, keep_days: int = KEEP_DAYS, *, apply: bool,
                    payload_revision: str | None, work: Path) -> dict:
-    """Apply the same rules to the database-only views source."""
+    """Apply the rules to the database-only views source."""
     from radar_core.storage.sql import StorageError
     from radar_backend.state import twitch_views_store as views_store
 
@@ -154,39 +144,16 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if not args.repository:
         raise SystemExit("A GitHub repository for the releases is required")
-    from radar_core.publication import publish_with_retry
-    from radar_core.storage.workspace import DatabaseWorkspace, hydrate_directory
-    from radar_backend.jobs.publish_twitch import FRONTEND
-    from radar_backend.state import twitch_views_store as views_store
-
-    reports = []
     with tempfile.TemporaryDirectory(prefix="radar-twitch-prune.") as temporary:
         verifier = Verifier(Releases(args.repository), Path(temporary) / "archive")
-        if views_store.mode_in_database() == "primary":
-            reports.append(prune_database(verifier, args.keep_days, apply=args.apply,
-                                          payload_revision=_revision() if args.apply else None,
-                                          work=Path(temporary)))
-            return _finish(reports[-1], args.apply)
-        frontend = Path(temporary) / "frontend"
-        if not args.apply:
-            hydrate_directory(frontend, FRONTEND)
-            reports.append(plan(frontend, verifier, args.keep_days))
-        else:
-            frontend.mkdir()
-            revision = _revision()
-            repository = DatabaseWorkspace(frontend, FRONTEND, disposable_workspace=True)
-            # The callback runs on the newest database snapshot and again on every retry.
-            receipt = publish_with_retry(repository, lambda root: reports.append(prune(root, verifier, args.keep_days)),
-                paths=(HISTORY_PATH,), message="data: remove archived Twitch day files from the site",
-                input_revision=revision, payload_revision=revision)
-            print(f"Published to the database at {receipt.published_revision} (changed={receipt.changed}).")
-    return _finish(reports[-1], args.apply)
+        report = prune_database(verifier, args.keep_days, apply=args.apply,
+                                payload_revision=_revision() if args.apply else None,
+                                work=Path(temporary))
+    return _finish(report, args.apply)
 
 
 def _finish(report: dict, applied: bool) -> int:
-    summary = _summary(report, applied)
-    if report.get("source") == "database":
-        summary += f" Database views source generation {report['generation']}."
+    summary = _summary(report, applied) + f" Database views source generation {report['generation']}."
     print(summary)
     print(json.dumps(report, ensure_ascii=False))
     if os.environ.get("GITHUB_STEP_SUMMARY"):

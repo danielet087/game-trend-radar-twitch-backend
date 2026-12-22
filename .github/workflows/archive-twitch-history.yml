@@ -7,9 +7,8 @@ run-name: "Archive Twitch history | keep=${{ inputs.keep_days || 3 }}d | prune=$
 # what keeps the raw records private), verified after upload and listed in
 # its manifest. Then the site drops each archived day whose bytes match the
 # manifest, whose archived copy verifies again and whose closing view exists.
-# Both jobs read and change the database: the database-only views source since
-# the Twitch views flag (data/publication/twitch_views.json) moved the views
-# there, the frontend source before that. Nothing is cloned or pushed. The owner
+# Both jobs read and change the database-only views source; nothing is cloned
+# or pushed. The owner
 # approved the daily removal on 2026-11-16. The Cloudflare scheduler dispatches it at 03:30 Taipei;
 # GitHub's best-effort cron stays as a fallback.
 on:

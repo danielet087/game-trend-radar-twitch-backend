@@ -94,32 +94,26 @@ def day_files(root, days):
     return {f"data/twitch_history/{path.name}": path.read_bytes() for path in history.glob("*.json")}
 
 
-def test_finished_days_are_read_from_wherever_the_views_flag_says_they_live(database, tmp_path):
+def test_finished_days_are_read_from_the_views_source_only(database, tmp_path):
     from scripts.archive_twitch_history import _archive_database
 
-    moved_days = day_files(tmp_path / "views", ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"])
-    frontend_days = day_files(tmp_path / "frontend", ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"])
-    fixtures.seed(database, fixtures.VIEWS, moved_days)
-    # Before the move the day files are documents of the frontend source.
-    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **frontend_days})
+    days = day_files(tmp_path / "views", ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"])
+    fixtures.seed(database, fixtures.VIEWS, days)
+    # Day files a stale writer left in the frontend source are not the record.
+    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, **day_files(
+        tmp_path / "frontend", ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"])})
     releases = MemoryReleases()
-    mirrored = _archive_database(releases, 3)
-    assert mirrored["source"] == "frontend" and mirrored["archived"] == ["2026-10-01"]
-    assert mirrored["generation"] == 1
-    # The flag moves them: the same job now reads the database-only views source.
-    fixtures.commit(database, {fixtures.views.FLAG: fixtures.VIEWS_FLAG})
-    moved = _archive_database(releases, 3)
-    assert moved["source"] == "database" and moved["generation"] == 1 and moved["archived"] == ["2026-11-01"]
+    report = _archive_database(releases, 3)
+    assert report["source"] == "database" and report["generation"] == 1 and report["archived"] == ["2026-11-01"]
     assert gzip.decompress(releases.assets["twitch-history-2026-11"]["2026-11-01.json.gz"]) == \
-        moved_days["data/twitch_history/2026-11-01.json"]
+        days["data/twitch_history/2026-11-01.json"]
     # Archiving only reads the database.
-    assert fixtures.head(database, fixtures.VIEWS)["generation"] == 1 and fixtures.head(database)["generation"] == 2
+    assert fixtures.head(database, fixtures.VIEWS)["generation"] == 1 and fixtures.head(database)["generation"] == 1
 
 
 def test_the_command_archives_from_the_database_without_a_frontend_checkout(database, tmp_path, monkeypatch, capsys):
     from scripts import archive_twitch_history as command
 
-    fixtures.seed(database, fixtures.FRONTEND, {**fixtures.FRONTEND_SEED, fixtures.views.FLAG: fixtures.VIEWS_FLAG})
     fixtures.seed(database, fixtures.VIEWS, day_files(tmp_path / "views", [
         "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]))
     releases = MemoryReleases()
@@ -137,9 +131,9 @@ def test_the_command_archives_from_the_database_without_a_frontend_checkout(data
 def test_an_empty_history_archives_nothing(database):
     from scripts.archive_twitch_history import _archive_database
 
-    fixtures.seed(database, fixtures.FRONTEND, fixtures.FRONTEND_SEED)
+    fixtures.seed(database, fixtures.VIEWS, fixtures.VIEWS_SEED)
     report = _archive_database(MemoryReleases(), 3)
-    assert report["archived"] == [] and report["source"] == "frontend"
+    assert report["archived"] == [] and report["source"] == "database"
 
 
 class GhReleases(Releases):
