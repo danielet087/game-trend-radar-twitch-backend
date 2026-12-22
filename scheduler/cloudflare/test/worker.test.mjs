@@ -58,14 +58,16 @@ function mockApi({ published = null, runs = [], active = {}, dispatchStatus = 20
       assert.equal(options.method, "POST");
       return new Response(dispatchStatus === 204 ? null : "{}", { status: dispatchStatus });
     }
+    const own = (list) => list.map((item) => item.head_repository === undefined ? { ...item, head_repository: { full_name: url.pathname.split("/").slice(2, 4).join("/") } } : item);
+    assert.equal(url.searchParams.get("actor"), "danielet087");
     const status = url.searchParams.get("status");
     if (status) {
       const results = active[status] || [];
-      return json({ total_count: results.length, workflow_runs: results.slice(0, 1) });
+      return json({ total_count: results.length, workflow_runs: own(results.slice(0, Number(url.searchParams.get("per_page")))) });
     }
     const page = Number(url.searchParams.get("page"));
     const pageSize = Number(url.searchParams.get("per_page"));
-    return json({ total_count: runs.length, workflow_runs: runs.slice((page - 1) * pageSize, page * pageSize) });
+    return json({ total_count: runs.length, workflow_runs: own(runs.slice((page - 1) * pageSize, page * pageSize)) });
   };
   return { fetchImpl, requests, posts: () => requests.filter(({ options }) => options.method === "POST") };
 }

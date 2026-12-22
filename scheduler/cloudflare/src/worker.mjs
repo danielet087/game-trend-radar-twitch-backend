@@ -142,8 +142,17 @@ async function dispatchWorkflow(fetchImpl, settings, ref, inputs) {
   }
 }
 
+// Only this repository's own runs count. A pull request from a fork also runs
+// under the same workflow here, and its author picks the title and the branch
+// name. GitHub returns the owner's runs only (so other people's cannot fill the
+// pages), and a run whose head is another or a deleted repository is dropped.
+function ownRun(settings, run) {
+  return run.head_repository?.full_name?.toLowerCase() === `${settings.owner}/${settings.repo}`.toLowerCase();
+}
+
 function runsUrl(settings, query = {}) {
   const url = new URL(`${API_ROOT}/repos/${settings.owner}/${settings.repo}/actions/workflows/${settings.workflow}/runs`);
+  url.searchParams.set("actor", settings.owner);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
   return url;
 }
@@ -206,12 +215,12 @@ async function readReceipt(fetchImpl, settings, now) {
 async function activeRun(fetchImpl, settings, allowInProgress = false) {
   // Filtered queries find an old blocked run even if many newer completed runs exist.
   const checks = await Promise.allSettled(ACTIVE_STATUSES.map((status) =>
-    fetchRuns(fetchImpl, settings, { status, per_page: 1, page: 1 })));
+    fetchRuns(fetchImpl, settings, { status, per_page: RUNS_PER_PAGE, page: 1 })));
   const failed = checks.find((result) => result.status === "rejected");
   if (failed) throw failed.reason;
   for (const [index, check] of checks.entries()) {
-    if (check.value.total_count === 0) continue;
-    const run = check.value.workflow_runs[0];
+    const run = check.value.workflow_runs.find((item) => ownRun(settings, item));
+    if (!run) continue;
     if (allowInProgress && ACTIVE_STATUSES[index] === "in_progress" && run.status === "in_progress") continue;
     return run;
   }
@@ -230,7 +239,7 @@ async function recentRuns(fetchImpl, settings, slot, wholeDay = false) {
       }
       runs.set(run.id, run);
     }
-    if (runs.size >= result.total_count) return [...runs.values()];
+    if (runs.size >= result.total_count) return [...runs.values()].filter((run) => ownRun(settings, run));
     if (result.workflow_runs.length < RUNS_PER_PAGE) throw new WatchdogError("github_runs_incomplete_page");
   }
   // Do not infer 'no job' from an incomplete or unexpectedly busy result set.

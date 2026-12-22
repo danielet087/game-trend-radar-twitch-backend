@@ -55,7 +55,7 @@ Twitch 以外的工作會查 active 狀態與分頁執行紀錄。同 slot 已�
 1. 原定每小時第 05 分的 Cron 才檢查 Twitch，以實際執行時間取得目前 UTC 小時。同小時內延遲數分鐘仍可檢查，跨小時的舊 Cron 會略過；若提早於原定時刻收到事件則等待。台灣也是第 05 分，UTC 時段只用於內部識別。
 2. 讀取網站上的 `data/twitch_collection_status.json`（`https://danielet087.github.io/game-trend-radar/…`，2026-11-18 起；網站資料改在每小時部署時從資料庫組出，不再放在 Git）。只有 `collection_complete: true`、時間欄位一致且 `observed_slot` 是目前小時，才視為已完成。:05 檢查時網站最多只有前一小時的回條，判斷結果相同；若本小時其實已收過，Twitch workflow 自己的檢查會讀資料庫並略過。網站不可重新導向（例如改用自訂網域），否則讀取會被拒絕、Twitch 停止派發。變數 `RECEIPT_SOURCE` 可改成 `site`（預設 `github`）：改從網站自己的 Worker（`radar`，同一個 Cloudflare 帳號）透過 Service Binding `SITE` 讀同一個檔，不走公開網址，檢查一樣（拒絕轉址、檢查內容）；綁定在 `wrangler.toml` 的 `[[services]]`，所以網站 Worker 要先部署過一次（2026-12-17 起），排程器才部署得上去。
 3. 分別查詢 `queued`、`in_progress`、`waiting`、`pending`、`requested` 工作，任何一種存在就等待。即使是前一天尚未解除的工作，也不會被最近幾筆歷史遮住。
-4. 分頁讀取最近兩小時內建立的執行紀錄。當前小時建立的工作，或標題含 `slot=<目前 UTC 時段>` 的工作，計入嘗試次數。GitHub `run_attempt` 也計入；已完成但沒有發布回條的工作同樣不視為成功。
+4. 分頁讀取最近兩小時內建立的執行紀錄。當前小時建立的工作，或標題含 `slot=<目前 UTC 時段>` 的工作，計入嘗試次數。GitHub `run_attempt` 也計入；已完成但沒有發布回條的工作同樣不視為成功。 只算這個程式庫自己的執行：查詢帶 `actor=danielet087`，並丟掉 `head_repository` 不是本程式庫的（外人從 fork 開的 PR，2026-12-22 資安修正）。
 5. 保留事件重送時的防重複保護：本小時已看到 2 次嘗試，或最近一次完成未滿 10 分鐘，就不觸發。狀態讀取失敗、內容異常或超過讀取上限時停止本次觸發；Cloudflare 不會另外安排本小時重試，下次定期檢查在下一小時第 05 分。
 6. 透過 `workflow_dispatch` 傳入 `target_slot`、`trigger_source=cloudflare`、`force=false`。HTTP 成功只代表 GitHub 接受觸發；是否發布成功仍須對照 Actions 與回條。下一輪排程只檢查屆時的目前小時。
 
