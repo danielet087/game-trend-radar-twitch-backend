@@ -1,0 +1,26 @@
+# One-time, on this branch only (never merged): the owner chose on 2026-12-22 to
+# make the past months' raw records drafts. Deletes nothing; the branch goes away after.
+name: One-time - make past records drafts
+on:
+  push:
+    branches: [claude/one-time-hide-releases]
+permissions:
+  contents: write
+concurrency:
+  group: one-time-hide-releases
+jobs:
+  hide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 one-time/hide_releases.py twitch status
+      - name: The months before this one
+        run: python3 one-time/hide_releases.py twitch hide past
+      - if: always()
+        run: python3 one-time/hide_releases.py twitch status
