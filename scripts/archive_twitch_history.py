@@ -79,7 +79,7 @@ class Releases:
 
     def _find(self, tag: str) -> dict | None:
         listing = self._gh("api", "--paginate", f"repos/{self.repository}/releases?per_page=100",
-                           "--jq", ".[] | {tag_name, assets: [.assets[] | {id, name}]}")
+                           "--jq", ".[] | {id, draft, tag_name, assets: [.assets[] | {id, name}]}")
         if listing.returncode:
             raise RuntimeError(f"Could not list the releases of {self.repository}")
         found = [release for release in map(json.loads, listing.stdout.splitlines()) if release["tag_name"] == tag]
@@ -88,7 +88,12 @@ class Releases:
         return found[0] if found else None
 
     def ensure(self, tag: str, month: str) -> None:
-        if self._find(tag) is not None:
+        found = self._find(tag)
+        if found is not None:
+            # A month published before 2026-12-22, or by hand, becomes a draft again.
+            if not found["draft"] and self._gh("api", "-X", "PATCH", f"repos/{self.repository}/releases/{found['id']}",
+                                               "-F", "draft=true").returncode:
+                raise RuntimeError(f"Could not make {tag} a draft")
             return
         notes = (f"Twitch 每日原始紀錄（{month}，台灣日期）。每個 .json.gz 解壓後就是原本的 "
                  f"data/twitch_history/<日期>.json；{MANIFEST} 記錄每天原始 JSON 與壓縮檔的 SHA-256。")

@@ -153,7 +153,11 @@ class GhReleases(Releases):
         if self.broken:
             return SimpleNamespace(returncode=1, stdout="" if text else b"")
         if args[:2] == ("release", "create"):
-            self.listing.append({"tag_name": args[2], "assets": []})
+            self.listing.append({"id": 1, "draft": True, "tag_name": args[2], "assets": []})
+        if "PATCH" in args:
+            for release in self.listing:
+                if args[3].endswith(f"/releases/{release['id']}"):
+                    release["draft"] = True
         if args[0] == "api" and "/assets/" in args[-1]:
             return SimpleNamespace(returncode=0, stdout=self.files[int(args[-1].rsplit("/", 1)[1])])
         return SimpleNamespace(returncode=0, stdout="".join(json.dumps(release) + "\n" for release in self.listing))
@@ -168,7 +172,7 @@ def test_a_new_month_is_a_draft_and_is_created_once():
 
 
 def test_a_failed_request_is_never_read_as_a_missing_month_or_file(tmp_path):
-    releases = GhReleases([{"tag_name": "twitch-history-2026-12", "assets": [{"id": 7, "name": MANIFEST}]}])
+    releases = GhReleases([{"id": 1, "draft": True, "tag_name": "twitch-history-2026-12", "assets": [{"id": 7, "name": MANIFEST}]}])
     releases.files[7] = b"{}"
     assert releases.download("twitch-history-2026-12", MANIFEST, tmp_path) == b"{}"
     assert (tmp_path / MANIFEST).read_bytes() == b"{}"
@@ -181,8 +185,16 @@ def test_a_failed_request_is_never_read_as_a_missing_month_or_file(tmp_path):
     assert not any(call[:2] == ("release", "create") for call in releases.calls)
 
 
+def test_a_published_month_becomes_a_draft_once():
+    releases = GhReleases([{"id": 1, "draft": False, "tag_name": "twitch-history-2026-12", "assets": []}])
+    releases.ensure("twitch-history-2026-12", "2026-12")
+    releases.ensure("twitch-history-2026-12", "2026-12")
+    assert releases.listing[0]["draft"] is True
+    assert sum("PATCH" in call for call in releases.calls) == 1
+
+
 def test_two_releases_for_one_month_stop_the_archive():
-    month = {"tag_name": "twitch-history-2026-12", "assets": []}
+    month = {"id": 1, "draft": True, "tag_name": "twitch-history-2026-12", "assets": []}
     with pytest.raises(RuntimeError):
         GhReleases([month, month]).ensure("twitch-history-2026-12", "2026-12")
 
