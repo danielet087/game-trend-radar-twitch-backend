@@ -11,6 +11,7 @@ from radar_backend.application.twitch_chinese import (
     still_checked,
 )
 from radar_backend.domain.twitch_audience import CHINESE_DISCOVERY_MIN_VIEWERS
+from radar_backend.domain.twitch_passed_over import PASSED_OVER_KEY, passed_over
 from radar_backend.domain.twitch_tracking import awaiting_launch, prelaunch_only
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -244,6 +245,9 @@ def collect_candidates(
     measured_count = below_count = 0
     prelaunch_ids = set()
     revival_by_id: dict[str, dict] = {}
+    # Each category's place in the directory, and the ones measured there.
+    ranks: dict[str, int] = {}
+    directory_rows: dict[str, dict] = {}
     stop_reason = None
 
     def refresh_tracking(game: dict, prediction: dict, at: datetime, hint: dict | None = None) -> dict | None:
@@ -327,6 +331,7 @@ def collect_candidates(
             # Ranking duplicates share one census across every admission source.
             if previously_seen:
                 continue
+            ranks[game_id] = len(ranks) + 1
             verification = verification_for(
                 game_id, observations, now or datetime_type.now(timezone_type.utc)
             )
@@ -402,6 +407,7 @@ def collect_candidates(
                 "verification": verification,
                 **metrics,
             }
+            directory_rows[game_id] = row
             if already_tracking:
                 retained_by_id[game_id] = row
                 if channels is not None:
@@ -663,7 +669,7 @@ def collect_candidates(
             )
         )
     )
-    for row in list(measured_rows.values()) + excluded:
+    for row in [*measured_rows.values(), *directory_rows.values(), *excluded]:
         hint = hints.get(str(row["igdb_id"]))
         if hint:
             row["release_evidence"] = hint
@@ -829,6 +835,7 @@ def collect_candidates(
         "pending_verification": [r["game_id"] for r in queue],
         "excluded_games": excluded,
         "newness_experiment": experiment,
+        PASSED_OVER_KEY: passed_over(ranks, excluded, directory_rows, {row["game_id"] for row in tracked}, min_viewers),
         "tracked_games": tracked,
         "tracking_state": tracking,
         "steam_mapping_state": mappings,
