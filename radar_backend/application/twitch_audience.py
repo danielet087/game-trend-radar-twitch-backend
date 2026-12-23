@@ -327,7 +327,7 @@ def filtered_metrics(
         elif followers <= min_followers():
             low_followers += 1
         else:
-            eligible.append(viewers)
+            eligible.append((viewers, followers))
     return summarize_metrics(eligible, low_viewers, low_followers, unknown)
 
 

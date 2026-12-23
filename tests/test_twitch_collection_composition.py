@@ -238,6 +238,9 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
         assert one["filtered_audience"]["excluded_low_viewer_count"] == 1
         assert one["audience_regions"]["zh"]["viewer_count"] == 9100
         assert one["audience_regions"]["zh"]["filtered_audience"]["median_viewer_count"] == 9100
+        # Its one qualified channel has 1,001 followers.
+        assert one["filtered_audience"]["up_to_10000_followers"] == [1, 9000]
+        assert one["audience_regions"]["zh"]["filtered_audience"]["up_to_10000_followers"] == [1, 9100]
         outside = payload["tracked_games"][1]
         assert outside["game_id"] == "2" and outside["viewer_count"] == 0
         assert outside["pagination_complete"] is True and outside["observation_status"] == "current"

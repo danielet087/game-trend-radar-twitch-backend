@@ -67,11 +67,35 @@ def test_thresholds_exclude_0_to_9_viewers_and_exactly_1000_followers(tmp_path):
         "rule": "followers_gt_1000_viewers_gte_10_v1", "min_followers_exclusive": 1000,
         "min_viewers_inclusive": 10, "followers_max_age_hours": 24, "status": "complete",
         "median_viewer_count": 20, "eligible_streamer_count": 2, "eligible_viewer_count": 40,
+        "up_to_10000_followers": [2, 40],
         "excluded_low_viewer_count": 2, "excluded_low_follower_count": 1, "unknown_follower_count": 0,
     }
     assert [kwargs["params"] for _, kwargs in client.requests] == [{"broadcaster_id": "5"}, {"broadcaster_id": "4"}, {"broadcaster_id": "3"}]
     assert all(url == "https://api.twitch.tv/helix/channels/followers" for url, _ in client.requests)
     assert all(kwargs["timeout"] <= 8 for _, kwargs in client.requests)
+
+
+def test_qualified_channels_up_to_10000_followers_have_a_total_of_their_own(tmp_path):
+    # Looked up from the most viewers down; 1,000 followers do not qualify and 9 viewers are never looked up.
+    lookup, client = resolver(tmp_path, [1_000_000, 10_001, 10_000, 1001, 1000])
+    channels = [stream(1, user, viewers) for user, viewers in enumerate([5000, 300, 200, 11, 10, 9], 1)]
+    result = filtered_metrics(channels, lookup)
+    assert (result["eligible_streamer_count"], result["eligible_viewer_count"]) == (4, 5511)
+    assert result["up_to_10000_followers"] == [2, 211]
+    assert result["median_viewer_count"] == 250 and len(client.requests) == 5
+
+
+def test_no_smaller_channel_is_a_counted_zero_and_no_qualified_channel_no_pair(tmp_path):
+    lookup, _ = resolver(tmp_path, [50_000, 1000])
+    assert filtered_metrics([stream(1, 1, 100)], lookup)["up_to_10000_followers"] == [0, 0]
+    assert "up_to_10000_followers" not in filtered_metrics([stream(2, 2, 100), stream(2, 3, 9)], lookup)
+
+
+def test_a_channel_of_unknown_followers_is_in_neither_total(tmp_path):
+    lookup, _ = resolver(tmp_path, [2500], max_calls=1)
+    result = filtered_metrics([stream(1, 1, 100), stream(1, 2, 60)], lookup)
+    assert (result["status"], result["unknown_follower_count"]) == ("partial", 1)
+    assert result["up_to_10000_followers"] == [1, 100]
 
 
 def test_odd_sample_uses_median_not_mean(tmp_path):
