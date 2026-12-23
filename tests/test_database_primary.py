@@ -13,6 +13,7 @@ from scripts import collection_guard, load_twitch_tracking
 from tests import database as fixtures
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+SITE_JOBS = ("pages-deploy.yml", "radar-insights.yml", "radar-watchdog.yml")
 
 
 def test_input_bundle_uses_one_snapshot_and_never_fabricates_git_commit(monkeypatch):
@@ -145,7 +146,9 @@ def workflow(name):
 def test_no_workflow_keeps_a_git_publication_switch_or_the_frontend_token(name):
     text = workflow(name)
     assert "FRONTEND_REPO_TOKEN" not in text and "RADAR_DATABASE" not in text
-    assert "git_frontend_auth" not in text and "repository: danielet087/game-trend-radar\n" not in text
+    assert "git_frontend_auth" not in text
+    # Only the site's own jobs read its repository (tests/test_site_jobs.py).
+    assert name in SITE_JOBS or "repository: danielet087/game-trend-radar\n" not in text
 
 
 def steps(text):
