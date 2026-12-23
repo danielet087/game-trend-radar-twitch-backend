@@ -98,7 +98,7 @@ def test_freshness_rejects_missing_invalid_and_naive_observations(observed_at):
 
 
 @pytest.mark.parametrize("viewers", [9, 10, 100])
-@pytest.mark.parametrize("followers", [None, 0, 1000, 1001])
+@pytest.mark.parametrize("followers", [None, 0, 1000, 1001, 10000, 10001])
 def test_metrics_preserve_viewer_and_follower_boundaries(viewers, followers):
     calls = []
     resolver = SimpleNamespace(resolve=lambda user: calls.append(user) or followers)
@@ -108,6 +108,7 @@ def test_metrics_preserve_viewer_and_follower_boundaries(viewers, followers):
     assert calls == ([] if viewers < 10 else ["1"])
     assert metrics["eligible_viewer_count"] == (viewers if eligible else 0)
     assert metrics["median_viewer_count"] == (viewers if eligible else None)
+    assert metrics.get("up_to_10000_followers") == (([1, viewers] if followers <= 10000 else [0, 0]) if eligible else None)
     assert metrics["unknown_follower_count"] == int(unknown)
     assert metrics["status"] == ("partial" if unknown else "complete")
 

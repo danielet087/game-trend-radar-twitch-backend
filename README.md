@@ -120,6 +120,7 @@ python -m scripts.import_twitch_release_dates saved-response.json \
 | `median_viewer_count` | 所有這些台的觀眾數排序後的中位數；偶數台取中央兩個值的平均，並非全部台的平均觀眾數 |
 | `filtered_audience.median_viewer_count` | 追隨者 >1,000 且觀眾 ≥10 的台之中位數；追隨資料不完整或合格樣本為零時為 `null` |
 | `filtered_audience.eligible_streamer_count` / `eligible_viewer_count` | 已確認符合條件的台數／其觀眾數總和；`partial` 時僅為已知部分 |
+| `filtered_audience.up_to_10000_followers` | 上一列的台裡，追隨者 ≤10,000 的那些（中小型的台）：`[台數, 觀眾數總和]`。沒有任何合格台時不存；有合格台卻沒有這一欄，是 2026-12 開始記之前的時段，補不回來 |
 | `filtered_audience.excluded_low_viewer_count` | 當次觀眾 0～9 人，先行排除、不查追隨數的台數 |
 | `filtered_audience.excluded_low_follower_count` | 當次觀眾 ≥10，但追隨者 ≤1,000 的台數 |
 | `filtered_audience.unknown_follower_count` / `status` | 當次觀眾 ≥10 但追隨數未知的台數；有未知即為 `partial`，否則 `complete` |

@@ -169,6 +169,8 @@ def filtered_audience(**changes):
                       excluded_low_follower_count=1, unknown_follower_count=1),
     filtered_audience(median_viewer_count=None, eligible_streamer_count=0,
                       eligible_viewer_count=0, excluded_low_follower_count=4),
+    # Since 2026-12, the qualified channels up to 10,000 followers: none, one of the two, both.
+    *(filtered_audience(up_to_10000_followers=pair) for pair in ([0, 0], [1, 10], [1, 30], [2, 40])),
 ])
 def test_history_preserves_filtered_population_without_rewriting_older_hours(tmp_path, audience):
     relative = store_snapshot(snapshot("2026-09-28T16:07:00Z"), tmp_path)
@@ -203,6 +205,11 @@ def test_history_preserves_filtered_population_without_rewriting_older_hours(tmp
     {"eligible_viewer_count": 10001},
     {"eligible_streamer_count": 0, "eligible_viewer_count": 1,
      "excluded_low_follower_count": 4, "median_viewer_count": None},
+    # More channels than qualified, fewer than 10 viewers each (theirs or the others'), viewers without a
+    # channel, all channels without all viewers, and anything that is not two whole numbers.
+    *({"up_to_10000_followers": pair} for pair in (
+        [3, 40], [1, 9], [1, 31], [0, 10], [2, 39], [-1, 0], [1], [1, 10, 10], [True, 10], [1, 10.0], [1, None],
+        None, {"channels": 1, "viewers": 10})),
 ])
 def test_invalid_filtered_metrics_never_replace_last_snapshot(tmp_path, changes):
     store_snapshot(snapshot(), tmp_path)

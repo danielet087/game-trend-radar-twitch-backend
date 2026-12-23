@@ -10,6 +10,10 @@ RULE = "followers_gt_1000_viewers_gte_10_v1"
 MAX_AGE = timedelta(hours=24)
 MIN_FOLLOWERS = 1000
 MIN_VIEWERS = 10
+# Qualified channels with at most this many followers have a total of their
+# own, kept since 2026-12 (see summarize_metrics): the whole total is mostly
+# the largest channels' and does not tell how a game does for smaller ones.
+MID_SIZE_FOLLOWERS = 10_000
 CHINESE_DISCOVERY_MIN_VIEWERS = 100
 CHINESE_LANGUAGE_SOURCE = "helix_language_filter"
 # The 60-viewer tier was added on 2026-11-26 (the stream planning default);
@@ -198,15 +202,24 @@ def priority(row):
 def summarize_metrics(
     eligible, low_viewers, low_followers, unknown, *, rule, min_followers, min_viewers, median_fn
 ):
+    """The totals of one census; ``eligible`` holds each qualified channel's (viewers, followers).
+
+    up_to_10000_followers: of those channels, the ones up to MID_SIZE_FOLLOWERS,
+    [channels, their viewers]. Left out when no channel qualified, so qualified
+    channels without the pair mean an hour from before it was kept.
+    """
+    counts = [viewers for viewers, _ in eligible]
+    mid_size = [viewers for viewers, followers in eligible if followers <= MID_SIZE_FOLLOWERS]
     return {
         "rule": rule,
         "min_followers_exclusive": min_followers,
         "min_viewers_inclusive": min_viewers,
         "followers_max_age_hours": 24,
         "status": "partial" if unknown else "complete",
-        "median_viewer_count": median_fn(eligible) if eligible and not unknown else None,
-        "eligible_streamer_count": len(eligible),
-        "eligible_viewer_count": sum(eligible),
+        "median_viewer_count": median_fn(counts) if counts and not unknown else None,
+        "eligible_streamer_count": len(counts),
+        "eligible_viewer_count": sum(counts),
+        **({"up_to_10000_followers": [len(mid_size), sum(mid_size)]} if counts else {}),
         "excluded_low_viewer_count": low_viewers,
         "excluded_low_follower_count": low_followers,
         "unknown_follower_count": unknown,

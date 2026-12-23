@@ -543,6 +543,22 @@ def validate_filtered_audience(
         or (eligible == 0 and total != 0)
     ):
         raise ValueError("Invalid filtered audience viewer total")
+    if "up_to_10000_followers" in value:
+        # A part of the qualified channels: like them all, this part and the
+        # rest have at least 10 viewers a channel, and none without a channel.
+        part = value["up_to_10000_followers"]
+        if (
+            not isinstance(part, list)
+            or len(part) != 2
+            or any((type(number) is not int for number in part))
+            or any(
+                (
+                    channels < 0 or held < channels * 10 or (channels == 0 and held != 0)
+                    for channels, held in (part, (eligible - part[0], total - part[1]))
+                )
+            )
+        ):
+            raise ValueError("Invalid total of channels up to 10,000 followers")
     if value.get("status") != ("partial" if unknown else "complete"):
         raise ValueError("Filtered audience status does not match coverage")
     if unknown or eligible == 0:

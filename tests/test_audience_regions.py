@@ -107,6 +107,17 @@ def test_unknown_foreign_followers_do_not_hide_complete_chinese_median(tmp_path)
     assert len(network.requests) == 1
 
 
+def test_each_region_has_its_own_total_of_channels_up_to_10000_followers(tmp_path):
+    lookup, network = resolver(tmp_path, [80_000, 9000, 3000])
+    channels = [stream(1, 1, 500), {**stream(1, 2, 90), 'language': 'en'}, stream(1, 3, 40)]
+    row = {'game_id': '1', 'viewer_count': 630}
+    attach_filtered_audience([row], {'1': channels}, lookup)
+    assert row['filtered_audience']['up_to_10000_followers'] == [2, 130]
+    assert row['audience_regions']['zh']['filtered_audience']['up_to_10000_followers'] == [1, 40]
+    # No lookup more than before: three channels, three totals.
+    assert len(network.requests) == 3
+
+
 def test_no_chinese_stream_is_observed_zero_with_no_invented_median(tmp_path):
     lookup, _ = resolver(tmp_path, [2000])
     row = {'game_id': '1', 'viewer_count': 100}

@@ -260,7 +260,7 @@ class TwitchSeriesTests(unittest.TestCase):
             history = root / 'data/twitch_history'
             history.mkdir(parents=True)
             filtered = {'rule': 'followers_gt_1000_viewers_gte_10_v1', 'status': 'complete', 'eligible_streamer_count': 1,
-                        'eligible_viewer_count': 40, 'median_viewer_count': 40}
+                        'eligible_viewer_count': 40, 'median_viewer_count': 40, 'up_to_10000_followers': [1, 40]}
             chinese = {'viewer_count': 30, 'streamer_count': 3, 'median_viewer_count': 9, 'largest_stream_viewer_count': 20,
                        'measurement_source': 'helix_language_filter', 'measurement_started_at': '2026-09-30T16:01:00Z',
                        'measurement_finished_at': '2026-09-30T16:09:00Z', 'streamer_counts_above_viewers': [1, 0, 0],
