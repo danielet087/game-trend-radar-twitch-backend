@@ -21,8 +21,8 @@ _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 def compact_path(path: str | Path) -> bool:
     path = Path(path)
-    return path.name in COMPACT_FILES or (path.parent.name == "twitch_history" and _DAY.fullmatch(path.stem) is not None
-                                          and path.suffix == ".json")
+    return path.name in COMPACT_FILES or (path.parent.name in {"twitch_history", "twitch_passed_over"}
+                                          and _DAY.fullmatch(path.stem) is not None and path.suffix == ".json")
 
 
 def render_json(payload: Any, path: str | Path | None = None, *, allow_nan: bool = True) -> str:

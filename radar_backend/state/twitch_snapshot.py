@@ -135,11 +135,13 @@ def store_snapshot(
     same_observation = latest is not None and {
         key: value
         for key, value in latest.items()
-        if key not in {"tracking_state", "steam_mapping_state", "steam_discovery_state", "twitch_profiles_state"}
+        if key not in {"tracking_state", "steam_mapping_state", "steam_discovery_state", "twitch_profiles_state",
+                       "twitch_passed_over"}
     } == {
         key: value
         for key, value in payload.items()
-        if key not in {"tracking_state", "steam_mapping_state", "steam_discovery_state", "twitch_profiles_state"}
+        if key not in {"tracking_state", "steam_mapping_state", "steam_discovery_state", "twitch_profiles_state",
+                       "twitch_passed_over"}
     }
     if (
         scheduled
