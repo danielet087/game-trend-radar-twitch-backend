@@ -3,6 +3,8 @@ after it, a demo or beta before a known launch. Between launches a game waits,
 and the viewer threshold brings it back."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from collectors.steam_twitch_mapping import normalize_steam_catalog
 from collectors.twitch_newness import timestamp
 from collectors.twitch_tracking import (
@@ -12,12 +14,13 @@ from collectors.twitch_tracking import (
 from radar_backend.domain.steam_twitch_mapping import attach_early_access
 from radar_backend.domain.twitch_candidates import apply_release_hint_rows
 from radar_backend.domain.twitch_newness import SOURCE_RULES
-from radar_backend.domain.twitch_tracking import awaiting_launch
+from radar_backend.domain.twitch_tracking import awaiting_launch, record_tail
 from tests.test_twitch_candidates import NOW, FakeClient, game, page, registry, stream, stub_hints
 from tests.test_twitch_tracking import run
 
 EA = NOW - timedelta(days=60)
 DAY = timedelta(days=1)
+HOUR = timedelta(hours=1)
 
 
 def steam_mapping(early_access=None, release=EA, appid="100"):
@@ -184,6 +187,166 @@ def test_threshold_brings_back_a_waiting_game_but_cannot_stretch_a_launch():
     enroll_observation(fresh, observation(late, release=launch, precision="day"), late)
     assert normal["expires_at"] == timestamp(launch + DAY * 30)
     assert "hit_until" not in normal["tracking_sources"]["twitch_new"]
+
+
+def watched(at, viewers=900, largest=200, release=None):
+    """An hour of a launched game: 700 people outside its largest stream unless said otherwise."""
+    row = observation(at, viewers=viewers, release=release, precision="day" if release else None)
+    if largest is not None:
+        row["largest_stream_viewer_count"] = largest
+    return row
+
+
+def launched(days_ago=5):
+    launch = NOW - DAY * days_ago
+    state = normalize_tracking_state(None, NOW)
+    entry = enroll_observation(state, watched(NOW, viewers=8000, largest=1000, release=launch), NOW)
+    assert entry["expires_at"] == timestamp(launch + DAY * 30)
+    return state, entry, launch
+
+
+def test_a_still_watched_game_stays_on_record_after_its_launch_window():
+    state, entry, launch = launched()
+    source = entry["tracking_sources"]["twitch_new"]
+    # Before the last three days of the window nothing is counted.
+    early = launch + DAY * 20
+    for step in range(8):
+        enroll_observation(state, watched(early + HOUR * step, release=launch), early + HOUR * step)
+    assert "tail_hits" not in source and entry["expires_at"] == timestamp(launch + DAY * 30)
+    # Five watched hours are not enough; the sixth keeps it three more days.
+    late = launch + DAY * 28
+    for step in range(5):
+        enroll_observation(state, watched(late + HOUR * step, release=launch), late + HOUR * step)
+    assert source["tail_hits"] == 5 and entry["expires_at"] == timestamp(launch + DAY * 30)
+    sixth = late + HOUR * 5
+    enroll_observation(state, watched(sixth, release=launch), sixth)
+    assert "tail_hits" not in source and "tail_hits_from" not in source
+    assert entry["expires_at"] == timestamp(sixth + DAY * 3)
+    assert (entry["status"], entry["status_reason"]) == ("active", "within_release_window")
+    assert entry["last_observation"]["viewer_count"] == 900
+    # Past day 30 its audience is what keeps it.
+    reconcile_tracking_entry(entry, launch + DAY * 30 + HOUR)
+    assert (entry["status"], entry["status_reason"]) == ("active", "twitch_viewers")
+    # The saved state reads back as it is.
+    assert normalize_tracking_state(state)["games"]["1"]["tracking_sources"]["twitch_new"] == source
+    # Nobody watching any more: it ends when the kept days run out.
+    reconcile_tracking_entry(entry, sixth + DAY * 3)
+    assert (entry["status"], entry["status_reason"]) == ("expired", "release_window_elapsed")
+    assert entry["expires_at"] == timestamp(sixth + DAY * 3)
+
+
+@pytest.mark.parametrize("viewers, largest", [
+    (5000, 4701),   # one big channel and 299 others
+    (299, 0), (900, None), (900, 200.0), (None, 0),
+])
+def test_one_big_channel_or_a_thin_audience_keeps_nothing(viewers, largest):
+    state, entry, launch = launched()
+    late = launch + DAY * 28
+    for step in range(12):
+        row = watched(late + HOUR * step, viewers=viewers, largest=largest, release=launch)
+        assert record_tail(entry, row, late + HOUR * step) is False
+    assert "tail_hits" not in entry["tracking_sources"]["twitch_new"]
+    reconcile_tracking_entry(entry, launch + DAY * 30)
+    assert (entry["status"], entry["status_reason"]) == ("expired", "release_window_elapsed")
+
+
+def test_watched_hours_have_to_add_up_within_three_days():
+    state, entry, launch = launched()
+    source = entry["tracking_sources"]["twitch_new"]
+    start = launch + DAY * 27
+    for step in range(5):
+        assert record_tail(entry, watched(start + HOUR * step), start + HOUR * step) is False
+    assert (source["tail_hits"], source["tail_hits_from"]) == (5, timestamp(start))
+    # Three days after the first of them the count starts again.
+    assert record_tail(entry, watched(start + DAY * 3), start + DAY * 3) is False
+    assert (source["tail_hits"], source["tail_hits_from"]) == (1, timestamp(start + DAY * 3))
+    # Still inside those three days, the sixth hour counts.
+    for step in range(1, 5):
+        record_tail(entry, watched(start + DAY * 3 + HOUR * step), start + DAY * 3 + HOUR * step)
+    last = start + DAY * 6 - HOUR
+    assert record_tail(entry, watched(last), last) is True
+    assert (source["tail_started_at"], source["tail_until"]) == (timestamp(last), timestamp(last + DAY * 3))
+
+
+def test_nothing_stays_on_record_past_ninety_days_after_its_launch():
+    state, entry, launch = launched()
+    at = launch + DAY * 27
+    while at < launch + DAY * 90:
+        enroll_observation(state, watched(at, release=launch), at)
+        assert entry["status"] == "active", at
+        at += HOUR
+    assert entry["expires_at"] == timestamp(launch + DAY * 90)
+    assert entry["tracking_sources"]["twitch_new"]["tail_started_at"] == timestamp(launch + DAY * 27 + HOUR * 5)
+    # Day 90 ends it, however many still watch.
+    for step in range(12):
+        enroll_observation(state, watched(at + HOUR * step, viewers=60000, largest=9000, release=launch),
+                           at + HOUR * step)
+    assert (entry["status"], entry["status_reason"]) == ("expired", "release_window_elapsed")
+    assert entry["expires_at"] == timestamp(launch + DAY * 90)
+
+
+def test_a_steam_only_game_keeps_its_counted_hours_through_the_hourly_refresh():
+    release = NOW - DAY * 28
+    state = normalize_tracking_state(None, release + DAY)
+    entry = enroll_steam_mapping(state, steam_mapping(release=release), release + DAY)
+    for step in range(6):
+        at = NOW + HOUR * step
+        # The Steam catalog is applied every hour and rebuilds the source.
+        enroll_steam_mapping(state, steam_mapping(release=release), at)
+        enroll_observation(state, watched(at, viewers=700, largest=100, release=None) | {
+            "verification": {"status": "pending"}}, at)
+        assert entry["tracking_sources"]["steam:100"].get("tail_hits") == (step + 1 if step < 5 else None)
+    assert set(entry["tracking_sources"]) == {"steam:100"}
+    assert entry["expires_at"] == timestamp(NOW + HOUR * 5 + DAY * 3)
+    enroll_steam_mapping(state, steam_mapping(release=release), NOW + HOUR * 6)
+    assert entry["expires_at"] == timestamp(NOW + HOUR * 5 + DAY * 3)
+    reconcile_tracking_entry(entry, release + DAY * 30 + HOUR)
+    assert (entry["status"], entry["status_reason"]) == ("active", "steam_recent_release")
+    reconcile_tracking_entry(entry, NOW + HOUR * 5 + DAY * 3)
+    assert (entry["status"], entry["status_reason"]) == ("expired", "release_window_elapsed")
+
+
+def test_an_early_access_game_is_measured_from_its_latest_launch():
+    # Early Access 60 days ago, full release 10 days ago: only the full release's last days count.
+    full = NOW - DAY * 10
+    state, entry = steam_entry(EA + DAY, access(full))
+    reconcile_tracking_entry(entry, NOW)
+    assert record_tail(entry, watched(NOW), NOW) is False
+    assert "tail_hits" not in entry["tracking_sources"]["steam:100"]
+    late = full + DAY * 28
+    assert record_tail(entry, watched(late), late) is False
+    assert entry["tracking_sources"]["steam:100"]["tail_hits"] == 1
+
+
+@pytest.mark.parametrize("hits", [0, 6, -1, "3", True, 2.0])
+def test_a_saved_count_of_watched_hours_must_be_real(hits):
+    state, entry, launch = launched()
+    entry["tracking_sources"]["twitch_new"]["tail_hits"] = hits
+    with pytest.raises(ValueError, match="tail hour count"):
+        normalize_tracking_state(state)
+
+
+def test_collection_counts_a_watched_hour_and_the_state_can_be_saved(tmp_path, monkeypatch):
+    from collectors.twitch_candidates import collect_candidates
+    from radar_backend.adapters.twitch_snapshot import store_snapshot
+
+    launch = NOW - DAY * 28
+    state = normalize_tracking_state(None, launch + DAY)
+    entry = enroll_observation(state, observation(launch + DAY, release=launch, precision="day"), launch + DAY)
+    entry["igdb_id"] = "101"
+    state["updated_at"] = timestamp(NOW - HOUR)
+    client = FakeClient([("games/top", page([game(1, "101")])),
+                         ("streams", page([stream(1, 11, 400), stream(1, 12, 350), stream(1, 13, 50)]))])
+    stub_hints(monkeypatch, {"101": timestamp(launch)})
+    result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
+                                registry_path=registry(tmp_path), tracking_state=state)
+    assert not client.responses
+    source = result["tracking_state"]["games"]["1"]["tracking_sources"]["twitch_new"]
+    # 800 viewers, 400 of them outside the largest stream.
+    assert (source["tail_hits"], source["tail_hits_from"]) == (1, timestamp(NOW))
+    assert [row["game_id"] for row in result["tracked_games"]] == ["1"]
+    assert result["tracked_games"][0]["tracking"]["tracking_sources"]["twitch_new"]["tail_hits"] == 1
+    assert store_snapshot(result, tmp_path)
 
 
 def test_collection_measures_a_waiting_game_and_revives_it_at_the_threshold(tmp_path, monkeypatch):

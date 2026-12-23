@@ -23,8 +23,20 @@ HIT_DAYS = 30
 # An ended game is waiting for a launch under these reasons; reaching the
 # viewer threshold again brings it back without fresh newness evidence.
 AWAITING_REASONS = {"awaiting_full_release", "awaiting_launch", "steam_not_released"}
+# A launched game that people still watch stays on record after its window
+# (2026-12-22 owner). From TAIL_WATCH_DAYS before the window ends, an hour
+# counts when the game has TAIL_VIEWERS viewers outside its largest stream;
+# TAIL_HOURS such hours within TAIL_KEEP_DAYS keep the source TAIL_KEEP_DAYS
+# longer from the last of them, never past TAIL_DAYS after the launch. These
+# are collection settings like TRACKING_DAYS, not a verdict on the game.
+TAIL_VIEWERS = 300
+TAIL_HOURS = 6
+TAIL_KEEP_DAYS = 3
+TAIL_WATCH_DAYS = 3
+TAIL_DAYS = 90
+TAIL_FIELDS = ("tail_hits", "tail_hits_from", "tail_started_at", "tail_until")
 TIME_FIELDS = ("first_seen_at", "last_seen_at", "updated_at", "release_at", "expires_at",
-               "resumes_at", "hit_started_at", "hit_until")
+               "resumes_at", "hit_started_at", "hit_until", "tail_hits_from", "tail_started_at", "tail_until")
 # A Twitch game matched to one Steam page is timed by Steam's exact Taiwan-store
 # release (2026-12-07 owner); IGDB's release is kept beside it to fall back on.
 STEAM_RELEASE_SOURCE = "steam_taiwan_store"
@@ -121,6 +133,13 @@ def hit_windows(source: dict, sources: dict, *, parse_timestamp_fn=None, timedel
     if start and until and start < until:
         windows.append((start, until))
     return windows
+
+
+def tail_windows(source: dict, *, parse_timestamp_fn=None) -> list[tuple]:
+    """The stretch a still-watched source stays on record after a launch window (see record_tail)."""
+    start = _moment(source.get("tail_started_at"), parse_timestamp_fn)
+    until = _moment(source.get("tail_until"), parse_timestamp_fn)
+    return [(start, until)] if start and until and start < until else []
 
 
 def _union(windows: list[tuple]) -> list[list]:
@@ -245,6 +264,8 @@ def normalize_tracking_state(
             for field in TIME_FIELDS:
                 if source.get(field) is not None:
                     parse_timestamp_fn(source[field])
+            if "tail_hits" in source and not (type(source["tail_hits"]) is int and 0 < source["tail_hits"] < TAIL_HOURS):
+                raise ValueError("Invalid tail hour count")
         if entry.get("last_observation") is not None and (
             not isinstance(entry["last_observation"], dict)
         ):
@@ -329,6 +350,50 @@ def record_hit(entry: dict, at: datetime, *, sources_fn=None, parse_timestamp_fn
     return True
 
 
+def record_tail(entry: dict, row: dict, at: datetime, *, sources_fn=None, parse_timestamp_fn=None,
+                timestamp_fn=None, timedelta_type=None, tracking_days=None) -> bool:
+    """Keep a launched game on record while people still watch it (see TAIL_VIEWERS).
+
+    One evening of a single big channel never counts: the largest stream is
+    left out, and the hours have to add up within TAIL_KEEP_DAYS. Each source
+    is measured from its own latest launch. True when a source was extended.
+    """
+    sources_fn = _sources if sources_fn is None else sources_fn
+    timestamp_fn = timestamp if timestamp_fn is None else timestamp_fn
+    timedelta_type = timedelta if timedelta_type is None else timedelta_type
+    tracking_days = TRACKING_DAYS if tracking_days is None else tracking_days
+    viewers, largest = row.get("viewer_count"), row.get("largest_stream_viewer_count")
+    if type(viewers) is not int or type(largest) is not int or viewers - largest < TAIL_VIEWERS:
+        return False
+    keep, extended = timedelta_type(days=TAIL_KEEP_DAYS), False
+    for key, source in sources_fn(entry).items():
+        if not isinstance(source, dict) or source.get("status") == "excluded":
+            continue
+        launch = max((moment for moment in launch_times(key, source, parse_timestamp_fn=parse_timestamp_fn)
+                      if moment <= at), default=None)
+        if launch is None or not (launch + timedelta_type(days=tracking_days - TAIL_WATCH_DAYS) <= at
+                                  < launch + timedelta_type(days=TAIL_DAYS)):
+            continue
+        first, hits = _moment(source.get("tail_hits_from"), parse_timestamp_fn), source.get("tail_hits")
+        if first is None or type(hits) is not int or not first <= at < first + keep:
+            first, hits = at, 0
+        if hits + 1 < TAIL_HOURS:
+            source.update(tail_hits=hits + 1, tail_hits_from=timestamp_fn(first))
+            continue
+        start = _moment(source.get("tail_started_at"), parse_timestamp_fn)
+        until = _moment(source.get("tail_until"), parse_timestamp_fn)
+        ongoing = bool(start and until and start <= at <= until)
+        if not ongoing:
+            source["tail_started_at"] = timestamp_fn(at)
+        source["tail_until"] = timestamp_fn(min(launch + timedelta_type(days=TAIL_DAYS),
+                                                max(until, at + keep) if ongoing else at + keep))
+        source.pop("tail_hits", None)
+        source.pop("tail_hits_from", None)
+        source["updated_at"] = timestamp_fn(at)
+        extended = True
+    return extended
+
+
 def reconcile_tracking_entry(
     entry: dict,
     now: datetime,
@@ -347,7 +412,8 @@ def reconcile_tracking_entry(
     timedelta_type=None,
 ) -> dict:
     """Each source is active inside one of its launch windows (or, for Twitch,
-    its viewer-threshold window); otherwise it has ended or waits for a launch."""
+    its viewer-threshold window) and while it is still watched after one (see
+    record_tail); otherwise it has ended or waits for a launch."""
     deepcopy_fn = deepcopy if deepcopy_fn is None else deepcopy_fn
     timestamp_fn = timestamp if timestamp_fn is None else timestamp_fn
     parse_timestamp_fn = parse_timestamp if parse_timestamp_fn is None else parse_timestamp_fn
@@ -393,6 +459,7 @@ def reconcile_tracking_entry(
         if key == "twitch_new":
             own += [(begin, end, None) for begin, end in hit_windows(
                 source, sources, parse_timestamp_fn=parse_timestamp_fn, timedelta_type=timedelta_type)]
+        own += [(begin, end, None) for begin, end in tail_windows(source, parse_timestamp_fn=parse_timestamp_fn)]
         spans = _union(own)
         current = next((span for span in spans if span[0] <= now < span[1]), None)
         later = [span for span in spans if now < span[0]]
@@ -755,6 +822,8 @@ def enroll_steam_mapping(
         "updated_at": timestamp_fn(now),
         "status": "active",
         "status_reason": "steam_recent_release",
+        # The hours counted toward staying on record survive the hourly refresh.
+        **{field: previous[field] for field in TAIL_FIELDS if field in previous},
     }
     for source_key, target_key in (
         ("twitch_name", "game_name"),
@@ -860,6 +929,7 @@ def enroll_observation(
     admission_evidence_fn=None,
     tracking_metadata_fn=None,
     record_hit_fn=None,
+    record_tail_fn=None,
 ) -> dict | None:
     """Add qualified Twitch membership, then store one real census observation.
 
@@ -867,6 +937,7 @@ def enroll_observation(
     threshold brings it back without fresh newness evidence.
     """
     record_hit_fn = record_hit if record_hit_fn is None else record_hit_fn
+    record_tail_fn = record_tail if record_tail_fn is None else record_tail_fn
     deepcopy_fn = deepcopy if deepcopy_fn is None else deepcopy_fn
     timestamp_fn = timestamp if timestamp_fn is None else timestamp_fn
     sources_fn = _sources if sources_fn is None else sources_fn
@@ -953,6 +1024,8 @@ def enroll_observation(
         release_precision=precision, launches=launches, non_game_ids=non_game_ids
     )
     if (qualifies or revived) and record_hit_fn(entry, eligible_time):
+        reconcile_tracking_entry_fn(entry, eligible_time, non_game_ids=non_game_ids)
+    if record_tail_fn(entry, row, eligible_time):
         reconcile_tracking_entry_fn(entry, eligible_time, non_game_ids=non_game_ids)
     entry["last_seen_at"], entry["updated_at"] = (
         timestamp_fn(observed_at),
