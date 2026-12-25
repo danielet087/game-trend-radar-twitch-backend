@@ -1,6 +1,6 @@
 # Game Trend Radar 排程控制器（Cloudflare Workers）
 
-十六項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；前端分析（`frontend_insights`）和看門狗（`frontend_watchdog`）第 45 分也再看一次，第 17 分之後沒有任何執行（沒派出）、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-17 起；失敗的執行不補，交給它們自己的警示）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
+十五項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；前端分析（`frontend_insights`）和看門狗（`frontend_watchdog`）第 45 分也再看一次，第 17 分之後沒有任何執行（沒派出）、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-17 起；失敗的執行不補，交給它們自己的警示）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
 
 ## 正式排程與設定
 
@@ -15,28 +15,30 @@
 | `steam_content` | 每日 07:30、19:30 | `game-trend-radar-content-backend` | `steam-catalog-reconcile.yml` | — |
 | `steam_descriptions` | 每日 01:30／07:30／13:30／19:30 | `game-trend-radar-content-backend` | `steam-description-refresh.yml` | — |
 | `nintendo_daily` | 每日 08:30 | `game-trend-radar-twitch-backend`（憑證執行入口） | `collect-nintendo.yml` | — |
-| `frontend_insights` | 每小時第 17 分；第 45 分補派（第 17 分之後沒有任何執行才派） | `game-trend-radar` | `radar-insights.yml` | — |
-| `frontend_watchdog` | 每小時第 17 分 | `game-trend-radar` | `radar-watchdog.yml` | `scheduler_token_expires_at`（Worker 自己 token 的到期日，`none` 或 UTC 時間；查不到為 `unknown`） |
+| `frontend_insights` | 每小時第 17 分；第 45 分補派（第 17 分之後沒有任何執行才派） | `game-trend-radar-twitch-backend` | `radar-insights.yml` | — |
+| `frontend_watchdog` | 每小時第 17 分 | `game-trend-radar-twitch-backend` | `radar-watchdog.yml` | `scheduler_token_expires_at`（Worker 自己 token 的到期日，`none` 或 UTC 時間；查不到為 `unknown`） |
 | `storage_retention` | 每日 04:30 | `game-trend-radar-backend` | `storage-evidence-retention.yml` | — （排程派發即套用，單次上限 200 筆） |
 | `twitch_archive` | 每日 03:30 | `game-trend-radar-twitch-backend` | `archive-twitch-history.yml` | — （封存後移除已驗證的舊日檔） |
-| `credentials_frontend`／`credentials_backend`／`credentials_twitch`／`credentials_content` | 每日 05:30 | 四個儲存庫各一 | `credential-expiry.yml` | — （只記錄金鑰到期日與是否有效，不記內容） |
-| `frontend_pages` | 每小時第 30 分；第 45 分補派（第 30 分之後沒有成功的部署才派） | `game-trend-radar` | `pages-deploy.yml` | — （把這一小時只改 `data/**` 的 commit 一起部署上線；其他 push 仍立即部署） |
+| `credentials_backend`／`credentials_twitch`／`credentials_content` | 每日 05:30 | 三個儲存庫各一 | `credential-expiry.yml` | — （只記錄金鑰到期日與是否有效，不記內容） |
+| `frontend_pages` | 每小時第 30 分；第 45 分補派（第 30 分之後沒有成功的部署才派） | `game-trend-radar-twitch-backend` | `pages-deploy.yml` | — （把這一小時的資料和合併的程式一起部署上線；要馬上上線就手動派一次） |
+
+網站的三支工作（`frontend_insights`、`frontend_watchdog`、`frontend_pages`）2026-12-25 起在這個公開的儲存庫跑，用 `FRONTEND_READ_TOKEN` 讀網站自己的程式；`game-trend-radar` 不再有定時工作，也不再需要這把 PAT 的權限。
 
 IGDB（NS／NS2／PS5）的收集程式與候選資料位於獨立的 `game-trend-radar-igdb-backend`；`collect-nintendo.yml` 留在既有 Twitch 儲存庫，只負責在 runner 安全沿用現有 IGDB／Twitch 憑證並執行 IGDB 主機收集器。IGDB 主機收集使用獨立 workflow 與 concurrency，不經過 Twitch 直播或 Steam Followers 佇列。每日 08:30 重用原有 30 分 Cron tick，因此不新增 Cron，也不增加 tick；Cloudflare PAT 仍只需原先四個儲存庫，不必新增 IGDB 後端儲存庫權限。
 
 簡介補查使用獨立的 `steam_descriptions` workflow 與 concurrency，每六小時重用既有 30 分 Cron tick，不增加 tick，也不需要新的 Secret 或 PAT 儲存庫權限。它依各遊戲的簡介期限與失敗冷卻決定本輪工作；當天較早時段成功不會略過下一時段。07:30／19:30 可與內容對帳並行，發布端必須從最新前端資料合併、保留有效簡介並讓官方中文優先，沒有中文時顯示英文原文。
 
-Twitch 以外的十五個 workflow 接受 `target_slot` 與 `trigger_source=cloudflare`；`target_slot` 使用原定到期時刻的 UTC ISO 字串，包含分鐘，並且 `run-name` 須含獨立 `slot=<同一時刻>` 欄位。例如 `Steam growth | slot=2026-10-02T17:15:00Z | cloudflare`。Twitch 仍使用 UTC 整點小時作為 slot。
+Twitch 以外的十四個 workflow 接受 `target_slot` 與 `trigger_source=cloudflare`；`target_slot` 使用原定到期時刻的 UTC ISO 字串，包含分鐘，並且 `run-name` 須含獨立 `slot=<同一時刻>` 欄位。例如 `Steam growth | slot=2026-10-02T17:15:00Z | cloudflare`。Twitch 仍使用 UTC 整點小時作為 slot。
 
 正式設定如下，`wrangler.toml` 是 Git 連接及 CLI 部署時的設定來源：
 
-- `RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_frontend,credentials_backend,credentials_twitch,credentials_content,frontend_pages"`；Twitch 保持內建啟用。網站部署（`frontend_pages`，2026-11-18 起）沒有 GitHub 原生 cron 備援：Worker 停止時收集也一起停止；最近一次部署上線超過 3 小時，看門狗會開警示。維護工作（2026-11-16 起加入）的 GitHub 原生 cron 只是盡力而為（每小時的 storage sync 實際每 4–6 小時才跑一次），因此改由這裡派發，原生 cron 保留作備援。
+- `RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_backend,credentials_twitch,credentials_content,frontend_pages"`；Twitch 保持內建啟用。網站部署（`frontend_pages`，2026-11-18 起）沒有 GitHub 原生 cron 備援：Worker 停止時收集也一起停止；最近一次部署上線超過 3 小時，看門狗會開警示。維護工作（2026-11-16 起加入）的 GitHub 原生 cron 只是盡力而為（每小時的 storage sync 實際每 4–6 小時才跑一次），因此改由這裡派發，原生 cron 保留作備援。
 - `crons = ["0,5,15,17,30,45 * * * *"]`，只保留這一個 Cron。
 - `SCHEDULER_LOG`：D1 `radar-scheduler-log` 的 binding，存每個 tick 的決定（見「派工紀錄」）。
-- 四個儲存庫的 workflow 已支援相應輸入、run-name 與既有 concurrency。每日刷新在真正重設進度前檢查 slot，避免相同時段重複重設。
+- 三個儲存庫的 workflow 已支援相應輸入、run-name 與既有 concurrency。每日刷新在真正重設進度前檢查 slot，避免相同時段重複重設。
 - 八種工作均不使用 GitHub 原生 `schedule`，保留 `workflow_dispatch` 與必要的 push/CI 入口；不恢復舊的一次性手動工作排程。Cloudflare 派發後仍需對照 Actions 與資料發布結果，不能只憑 Cron 存在判定收集成功。
 
-控制器需要 GitHub fine-grained PAT，Resource owner 為 **`danielet087`**，Repository access 選擇 **`game-trend-radar-twitch-backend`、`game-trend-radar-backend`、`game-trend-radar-content-backend`、`game-trend-radar` 四個儲存庫**，Repository permissions 設為 **Actions → Read and write**。控制器不需要 Contents write；資料發布仍由 GitHub 既有 Secrets 處理。
+控制器需要 GitHub fine-grained PAT，Resource owner 為 **`danielet087`**，Repository access 選擇 **`game-trend-radar-twitch-backend`、`game-trend-radar-backend`、`game-trend-radar-content-backend` 三個儲存庫**，Repository permissions 設為 **Actions → Read and write**。控制器不需要 Contents write；資料發布仍由 GitHub 既有 Secrets 處理。
 
 Worker 每小時派發看門狗時，會用 `GET /rate_limit`（不耗額度）讀這把 PAT 的 `GitHub-Authentication-Token-Expiration` 標頭，只把到期日交給看門狗；看門狗在剩 14 天內開 issue 提醒換新。
 
@@ -78,12 +80,12 @@ GitHub 原本第 17 分的 Twitch 定時排程已移除。手動及必要的 pus
 
 ## 部署前提
 
-部署時，四個儲存庫的八個 workflow 必須已包含控制器需要的輸入與 run-name；Twitch `collect.yml` 另需 `force` 輸入、收集前檢查與發布回條。正式排程表與七項 enable 清單需同時保持一致，否則可能出現未知輸入被拒絕、工作停用或無法判定發布成功。
+部署時，三個儲存庫的八個 workflow 必須已包含控制器需要的輸入與 run-name；Twitch `collect.yml` 另需 `force` 輸入、收集前檢查與發布回條。正式排程表與七項 enable 清單需同時保持一致，否則可能出現未知輸入被拒絕、工作停用或無法判定發布成功。
 
 需要 Cloudflare 帳號與一個 GitHub fine-grained personal access token：
 
 - Resource owner：`danielet087`。
-- Repository access：選 `game-trend-radar-twitch-backend`、`game-trend-radar-backend`、`game-trend-radar-content-backend`、`game-trend-radar`。
+- Repository access：選 `game-trend-radar-twitch-backend`、`game-trend-radar-backend`、`game-trend-radar-content-backend`。
 - Repository permissions：`Actions` → `Read and write`；Metadata 的必要讀取權限會自動包含。
 - 不需要前端 Contents 權限；回條從公開網址讀取。
 - 設定適合的到期日；更換 token 值時更新 Cloudflare 執行時 Secret。只擴充同一 PAT 權限而未更換值時，不必替換 Secret。失效時 Worker 會停止觸發並記錄 `github_runs_http_401` 或 `403`。
@@ -114,7 +116,7 @@ Git 連接方式會執行 Wrangler 並套用設定檔，包括單一 `0,5,15,17,
 
 1. 在 Workers & Pages 建立 Worker，名稱使用 `game-trend-radar-twitch-backend`。若已建立或連接 GitHub，直接使用既有 Worker，不要另建第二個監控器。
 2. 將 `src/worker.mjs` 的完整內容貼入編輯器並部署。程式無外部依賴，可以直接使用；尚未加入 Cron 時不會收集。
-3. 在 Worker 設定的 Variables and Secrets 加入執行時 **Secret** `GITHUB_ACTIONS_TOKEN`，值為上述四個儲存庫 Actions RW 的 GitHub PAT；已有且未換值的 Secret 直接保留。同時新增一般變數 `RADAR_ENABLED_JOBS`，值為 `steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily`，並套用變更。只貼程式而沒設定這個 enable 清單，七個非 Twitch 工作仍會停用。
+3. 在 Worker 設定的 Variables and Secrets 加入執行時 **Secret** `GITHUB_ACTIONS_TOKEN`，值為上述三個儲存庫 Actions RW 的 GitHub PAT；已有且未換值的 Secret 直接保留。同時新增一般變數 `RADAR_ENABLED_JOBS`，值為 `steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily`，並套用變更。只貼程式而沒設定這個 enable 清單，七個非 Twitch 工作仍會停用。
 4. 在 Domains & Routes 停用 `workers.dev` 路由與 Preview URLs；這個 Worker 只需要排程，即使誤開網址也只會回傳 404。
 5. 在 Triggers / Cron Triggers 將原項目改為單一 `0,5,15,17,30,45 * * * *`，移除舊的 `5 * * * *`、`*/5 * * * *` 或重複項目。Cron 使用 UTC，新增或修改可能需要最多 15 分鐘傳播；台灣的分鐘數相同，每日時段由程式依 UTC+8 選擇。
 6. 確認八個 GitHub 原生定時 `schedule` 已停用，再從 Worker Logs / Observability 查看對應 `job_id` 的下一次檢查結果；搭配 Actions 的 `slot=` 標題確認工作開始與完成。Twitch 另須確認前端回條與歷史 JSON 一起更新。

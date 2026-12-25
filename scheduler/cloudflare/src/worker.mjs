@@ -335,12 +335,13 @@ export const SCHEDULE_JOBS = Object.freeze([
   // remain in their own repository. This reuses the existing 30-minute tick.
   { id: "nintendo_daily", repo: "game-trend-radar-twitch-backend", workflow: "collect-nintendo.yml", enabled: false,
     minute: 30, taipeiHours: [8] },
-  { id: "frontend_insights", repo: "game-trend-radar", workflow: "radar-insights.yml", enabled: false, minute: 17 },
+  // The site's own jobs run in this public repository; its code is read from its own.
+  { id: "frontend_insights", repo: "game-trend-radar-twitch-backend", workflow: "radar-insights.yml", enabled: false, minute: 17 },
   // Maintenance runs. GitHub's own cron for them is best-effort (the hourly
   // storage sync fires every four to six hours), so they are dispatched here.
   // The watchdog reads GitHub and updates one alert issue. It also receives this
   // Worker's own token expiry date, the one credential no workflow can see.
-  { id: "frontend_watchdog", repo: "game-trend-radar", workflow: "radar-watchdog.yml", enabled: false, minute: 17,
+  { id: "frontend_watchdog", repo: "game-trend-radar-twitch-backend", workflow: "radar-watchdog.yml", enabled: false, minute: 17,
     reportsSchedulerToken: true },
   // Releases unreferenced evidence pins older than three days, at most 200.
   { id: "storage_retention", repo: "game-trend-radar-backend", workflow: "storage-evidence-retention.yml", enabled: false,
@@ -350,8 +351,6 @@ export const SCHEDULE_JOBS = Object.freeze([
     minute: 30, taipeiHours: [3] },
   // Each repository records its credentials' expiry dates (never their values)
   // for the watchdog's 14-day warning.
-  { id: "credentials_frontend", repo: "game-trend-radar", workflow: "credential-expiry.yml", enabled: false,
-    minute: 30, taipeiHours: [5] },
   { id: "credentials_backend", repo: "game-trend-radar-backend", workflow: "credential-expiry.yml", enabled: false,
     minute: 30, taipeiHours: [5] },
   { id: "credentials_twitch", repo: "game-trend-radar-twitch-backend", workflow: "credential-expiry.yml", enabled: false,
@@ -360,8 +359,8 @@ export const SCHEDULE_JOBS = Object.freeze([
     minute: 30, taipeiHours: [5] },
   // Data commits no longer deploy the site one by one (every deploy changes each
   // file's ETag, so browsers fetch all data again). This hourly deploy publishes
-  // everything committed since; a code push still deploys at once.
-  { id: "frontend_pages", repo: "game-trend-radar", workflow: "pages-deploy.yml", enabled: false, minute: 30 },
+  // everything merged since; dispatch it by hand to publish a change at once.
+  { id: "frontend_pages", repo: "game-trend-radar-twitch-backend", workflow: "pages-deploy.yml", enabled: false, minute: 30 },
 ].map((job) => Object.freeze({ ...job,
   ...(job.taipeiHours ? { taipeiHours: Object.freeze(job.taipeiHours) } : {}),
   ...(job.blockingWorkflows ? { blockingWorkflows: Object.freeze(job.blockingWorkflows) } : {}),
