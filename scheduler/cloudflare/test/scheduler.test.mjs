@@ -264,7 +264,6 @@ test("each enabled job sends only its fixed destination and exact due slot input
     ["2026-10-05T12:17:00+08:00", "frontend_watchdog"],
     ["2026-10-05T04:30:00+08:00", "storage_retention"],
     ["2026-10-05T03:30:00+08:00", "twitch_archive"],
-    ["2026-10-05T05:30:00+08:00", "credentials_frontend"],
     ["2026-10-05T05:30:00+08:00", "credentials_backend"],
     ["2026-10-05T05:30:00+08:00", "credentials_twitch"],
     ["2026-10-05T05:30:00+08:00", "credentials_content"],
@@ -283,6 +282,11 @@ test("each enabled job sends only its fixed destination and exact due slot input
     // Only the watchdog dispatch looks up the scheduler's own token.
     assert.equal(api.requests.some(({ url }) => url.pathname === "/rate_limit"), id === "frontend_watchdog");
   }
+});
+
+test("no job runs in the site's own repository", () => {
+  assert.deepEqual([...new Set(SCHEDULE_JOBS.map((job) => job.repo))].sort(),
+    ["game-trend-radar-backend", "game-trend-radar-content-backend", "game-trend-radar-twitch-backend"]);
 });
 
 test("the watchdog dispatch carries only the scheduler token's expiry date", async () => {
@@ -841,7 +845,7 @@ test("the site deploys every hour at :30 and a delivery late into the next hour 
   assert.deepEqual(late.find((item) => item.job_id === "frontend_pages"),
     { job_id: "frontend_pages", target_slot: "2026-10-14T04:30:00Z", action: "skip", reason: "stale_cron_delivery" });
   assert.equal(api.posts().length, 0);
-  // A deploy already running (a code push) is not replaced; the next hour deploys.
+  // A deploy already running (one by hand) is not replaced; the next hour deploys.
   const busy = fixture({ activeWorkflows: { "pages-deploy.yml": { in_progress: [run("2026-10-14T04:28:00Z", { status: "in_progress" })] } } });
   const [result] = await check(busy, "2026-10-14T12:30:00+08:00", onlyJob("frontend_pages"));
   assert.equal(result.reason, "workflow_active");
@@ -854,8 +858,8 @@ test("maintenance jobs run once at their own slot and never on the shared 30-min
     assert.ok(at("17").includes("frontend_watchdog"));
     assert.equal(at("30").includes("storage_retention"), hour === 4);
     assert.equal(at("30").includes("twitch_archive"), hour === 3);
-    const credentials = ["credentials_frontend", "credentials_backend", "credentials_twitch", "credentials_content"];
-    assert.equal(credentials.filter((id) => at("30").includes(id)).length, hour === 5 ? 4 : 0);
+    const credentials = ["credentials_backend", "credentials_twitch", "credentials_content"];
+    assert.equal(credentials.filter((id) => at("30").includes(id)).length, hour === 5 ? 3 : 0);
     for (const minute of ["00", "05", "15"]) {
       assert.ok(!at(minute).some((id) => ["frontend_watchdog", "storage_retention", "twitch_archive", ...credentials].includes(id)));
     }
@@ -891,7 +895,7 @@ test("a :45 check deploys the hour whose :30 tick started nothing, or whose depl
   assert.deepEqual(await pagesAt(none, "2026-12-05T20:45:00+08:00"), [{ job_id: "frontend_pages",
     target_slot: "2026-12-05T12:45:00Z", retry: true, action: "dispatch", reason: "no_deploy_since_slot" }]);
   assert.equal(none.posts().length, 1);
-  assert.equal(none.posts()[0].url.pathname, "/repos/danielet087/game-trend-radar/actions/workflows/pages-deploy.yml/dispatches");
+  assert.equal(none.posts()[0].url.pathname, "/repos/danielet087/game-trend-radar-twitch-backend/actions/workflows/pages-deploy.yml/dispatches");
   assert.deepEqual(JSON.parse(none.posts()[0].options.body), { ref: "main",
     inputs: { target_slot: "2026-12-05T12:45:00Z", trigger_source: "cloudflare" }, return_run_details: true });
   // A deploy that finished before :30 published older data: it does not count.
@@ -1021,7 +1025,7 @@ test("a :45 check dispatches a :17 job once when its tick started nothing", asyn
   assert.deepEqual(await hourlyAt(none, "2026-12-05T20:45:00+08:00", "frontend_insights"), [{ job_id: "frontend_insights",
     target_slot: "2026-12-05T12:45:00Z", retry: true, action: "dispatch", reason: "no_run_since_slot" }]);
   assert.equal(none.posts().length, 1);
-  assert.equal(none.posts()[0].url.pathname, "/repos/danielet087/game-trend-radar/actions/workflows/radar-insights.yml/dispatches");
+  assert.equal(none.posts()[0].url.pathname, "/repos/danielet087/game-trend-radar-twitch-backend/actions/workflows/radar-insights.yml/dispatches");
   assert.deepEqual(JSON.parse(none.posts()[0].options.body), { ref: "main",
     inputs: { target_slot: "2026-12-05T12:45:00Z", trigger_source: "cloudflare" }, return_run_details: true });
   // The watchdog still reports the scheduler token's expiry.
