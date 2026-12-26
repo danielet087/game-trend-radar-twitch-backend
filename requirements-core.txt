@@ -1,2 +1,2 @@
 # Shared rules are pinned to an immutable revision; update after offline tests.
-radar-core @ git+https://github.com/danielet087/game-trend-radar-backend.git@c63523c4a5990de46f4cc35fd5284f1a15268659#subdirectory=packages/radar-core
+radar-core @ git+https://github.com/danielet087/game-trend-radar-backend.git@13c50e706e6efe0c832f73f7c3021ebc0604217a#subdirectory=packages/radar-core
