@@ -6,9 +6,9 @@ import sys
 
 import pytest
 
-from collectors.twitch_candidates import collect_candidates
+from radar_backend.adapters.twitch_candidates import collect_candidates
 from scripts import load_twitch_tracking as loader
-from scripts.store_twitch_snapshot import merge_discovery_state, store_snapshot
+from radar_backend.adapters.twitch_snapshot import merge_discovery_state, store_snapshot
 from tests import database as fixtures
 from tests.test_steam_twitch_pipeline import input_documents, mapping_state, steam_catalog
 from tests.test_twitch_candidates import NOW, FakeClient, game, observed, page, registry, stream
@@ -56,7 +56,7 @@ def test_new_twitch_enrollment_enters_reverse_lookup_in_the_same_run(tmp_path, m
     captured = {}
     catalog = {"version": 2, "generated_at": "2026-09-28T17:17:00Z", "count": 0, "games": []}
     previous = {"schema_version": 1, "updated_at": None, "games": {}}
-    monkeypatch.setattr("collectors.steam_twitch_mapping.refresh_mappings",
+    monkeypatch.setattr("radar_backend.adapters.steam_twitch_mapping.refresh_mappings",
                         lambda *args, **kwargs: {"schema_version": 1, "updated_at": None, "games": {}})
 
     def refresh(client, tracking, public_catalog, state, now, *, deadline, monotonic):
@@ -67,7 +67,7 @@ def test_new_twitch_enrollment_enters_reverse_lookup_in_the_same_run(tmp_path, m
             tracking["games"]["1"]["tracking_sources"]["twitch_new"]["enrollment"])
         return result
 
-    monkeypatch.setattr("collectors.twitch_steam_discovery.refresh_discoveries", refresh)
+    monkeypatch.setattr("radar_backend.adapters.twitch_steam_discovery.refresh_discoveries", refresh)
     client = FakeClient([("games/top", page([game(1, "200")])),
                          ("streams", page([stream(1, 11, 8000)]))])
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
@@ -87,7 +87,7 @@ def test_new_twitch_enrollment_enters_reverse_lookup_in_the_same_run(tmp_path, m
 def test_unavailable_reverse_metadata_keeps_real_census_and_previous_link(tmp_path, monkeypatch):
     catalog = {"version": 2, "generated_at": "2026-09-28T17:17:00Z", "count": 0, "games": []}
     previous = discovery_state()
-    monkeypatch.setattr("collectors.steam_twitch_mapping.refresh_mappings",
+    monkeypatch.setattr("radar_backend.adapters.steam_twitch_mapping.refresh_mappings",
                         lambda *args, **kwargs: {"schema_version": 1, "updated_at": None, "games": {}})
 
     def partial(*args, **kwargs):
@@ -95,7 +95,7 @@ def test_unavailable_reverse_metadata_keeps_real_census_and_previous_link(tmp_pa
         result["report"] = {"status": "unavailable_or_partial", "errors": [{"stage": "external_games", "reason": "HTTP 503"}]}
         return result
 
-    monkeypatch.setattr("collectors.twitch_steam_discovery.refresh_discoveries", partial)
+    monkeypatch.setattr("radar_backend.adapters.twitch_steam_discovery.refresh_discoveries", partial)
     client = FakeClient([("games/top", page([game(1, "200")])),
                          ("streams", page([stream(1, 11, 8000)]))])
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,

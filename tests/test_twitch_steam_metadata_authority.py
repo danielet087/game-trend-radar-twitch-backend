@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from collectors.steam_twitch_mapping import (
+from radar_backend.adapters.steam_twitch_mapping import (
     METHOD, normalize_steam_catalog, refresh_mappings,
 )
 

@@ -135,7 +135,7 @@ python -m scripts.import_twitch_release_dates saved-response.json \
 
 使用 Helix `GET channels/followers?broadcaster_id=...` 的公開 `total`，沿用既有 app access token，不查付費訂閱數、不取得追隨者名單、不使用 `user_id` 查詢條件。401／403 授權不符、429 限流時立即停止本輪補充；其他連續 3 次失敗也停止。失敗維持未知，完整的基礎量測仍可發布。
 
-成功查得的追隨總數保存在資料庫（本 repo 來源的 `data/twitch_followers_cache.json`，不進 Git、不上網站），以實際查詢時間判斷 24 小時有效期。快取只含頻道 ID、`total` 及 `observed_at`，只保存有效成功結果；未知與失敗不持久化、超過 24 小時或未來時間的資料不使用。每輪開始時讀取，保存時與資料庫裡較新的結果合併。資料庫忙（另一個工作握著資料庫的鎖超過 180 秒，例如每日備份）時不讓整輪失敗：讀不到就從空快取開始、全部重查；存不進就略過，那一輪不再每 50 筆存一次，最後再試一次（2026-12-03 起）。其他資料庫錯誤（沒有授權、讀不到來源、內容損毀）仍讓整輪停止，不改用空快取。此快取不是前端公開資料，也不保存原始直播名單或追隨者身分。
+成功查得的追隨總數保存在資料庫（本 repo 來源的 `data/twitch_followers_cache.json`，不進 Git、不上網站），以實際查詢時間判斷 24 小時有效期。快取只含頻道 ID、`total` 及 `observed_at`，只保存有效成功結果；未知與失敗不持久化、超過 24 小時或未來時間的資料不使用。每輪開始時讀取，保存時與資料庫裡較新的結果合併。資料庫忙（另一個工作握著資料庫的鎖超過 180 秒，例如每日備份）時不讓整輪失敗：讀不到就從空快取開始、全部重查；存不進就略過，那一輪不再每 200 筆存一次，最後再試一次（2026-12-03 起）。其他資料庫錯誤（沒有授權、讀不到來源、內容損毀）仍讓整輪停止，不改用空快取。此快取不是前端公開資料，也不保存原始直播名單或追隨者身分。
 
 **預設不再限制追隨數每輪 1,000 次／300 秒。** 收集器先完成官方 NEW，再處理日期實驗有新作線索的候選，最後查其他達標候選；在同一輪持續補查，正常情況查完整再發布。仍沿用請求間隔及 24 小時快取，不以無節制併發增加 API 負擔。
 
@@ -213,15 +213,6 @@ python -m scripts.update_twitch --tracking-state output/twitch_tracking_input.js
   --output output/twitch_live.json
 ```
 
-若只需將最新公開 Steam 名稱補到已有 Twitch 觀測，可在一致版本的前端本機副本執行：
-
-```bash
-python -m scripts.reconcile_steam_metadata --frontend-dir /path/to/frontend --dry-run
-python -m scripts.reconcile_steam_metadata --frontend-dir /path/to/frontend
-```
-
-此命令不建立 API client，也不讀憑證；僅沿用正式確認的身分鏈。它更新 latest、追蹤名單與 ID 對照的 Steam metadata，保留原 Twitch 名稱、實際量測時間、觀眾數、排程紀錄、逐時歷史與收集成功 receipt。新加入的 Steam 近期來源若尚未量測，只建立名單項目，等待既有收集流程取得真實數值。
-
 | 參數 | 預設 | 用途 |
 |---|---|---|
 | `--min-viewers` | `7000` | 候選總觀眾數門檻，包含恰好達標 |
@@ -240,18 +231,6 @@ python -m scripts.reconcile_steam_metadata --frontend-dir /path/to/frontend
 | `--no-filtered-audience` | 不啟用 | CLI 預設計算篩選指標；加上此旗標可略過，原指標不變 |
 
 `bash scripts/publish_frontend.sh output/twitch_live.json` 會直接寫入正式資料庫，需要 `TURSO_DATABASE_URL`、`TURSO_AUTH_TOKEN`；平常只由 workflow 執行。
-
-## 一次性 IGDB hypes 測試
-
-Actions 的 **Probe IGDB hypes** 可讀取單款遊戲的原始 `hypes`，預設為 Fire Emblem: Fortune’s Weave（IGDB `366896`）。第一次部署及修改此測試程式時會查詢一次，之後可從 **Run workflow** 手動指定 IGDB ID。它沿用 `TWITCH_CLIENT_ID`／`TWITCH_CLIENT_SECRET`，不需要前端發布 Token。
-
-```bash
-python -m scripts.probe_igdb_hypes --game-id 366896 --output output/igdb_hypes.json
-```
-
-結果顯示於執行摘要，並保存為 `igdb-hypes-result` artifact。JSON 包含實際查詢時間、名稱、平台、平台別發售資料與原始關注數。`hypes` 缺值為 `null`／`missing`，明確查得 `0` 才顯示零；API 或身分驗證失敗則執行失敗，不產生假數值。這是 IGDB 發售前關注指標，不是滿分 100 的評分。
-
-此測試沒有週期排程，不收集 Twitch 直播／Followers，也不修改正式觀測、Nintendo 月曆或前端資料。所有憑證只在 runner 的環境中使用，不寫入輸出。
 
 ## 來源
 

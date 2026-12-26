@@ -6,7 +6,7 @@ import json
 import pytest
 import requests
 
-from collectors.twitch_steam_discovery import METHOD, POLICY_VERSION, refresh_discoveries
+from radar_backend.adapters.twitch_steam_discovery import METHOD, POLICY_VERSION, refresh_discoveries
 
 
 NOW = datetime(2026, 10, 3, 14, tzinfo=timezone.utc)

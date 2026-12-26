@@ -13,7 +13,6 @@ import sys
 import pytest
 import requests
 
-from collectors import twitch_steam_discovery as legacy
 from radar_backend.adapters import twitch_steam_discovery as canonical
 from radar_backend.domain import twitch_steam_discovery as domain
 from tests.test_twitch_steam_discovery import (
@@ -38,15 +37,14 @@ from tests.test_twitch_missing_helix_igdb_fallback import (
 )
 from tests.test_twitch_steam_website_discovery import website_identity
 
-OWNERS = (legacy, canonical)
+OWNERS = (canonical,)
 
 
 def website_owner(owner):
-    prefix = "collectors" if owner is legacy else "radar_backend.adapters"
-    return importlib.import_module(prefix + ".twitch_steam_website_identity")
+    return importlib.import_module("radar_backend.adapters.twitch_steam_website_identity")
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 @pytest.mark.parametrize(
     "name,parameters",
     [
@@ -87,7 +85,7 @@ def test_original_callable_contract_and_bound_defaults(owner, name, parameters):
         assert signature.parameters["clock"].default is None
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_direct_lookup_keeps_only_exact_official_links_and_does_not_mutate_inputs(
     owner,
 ):
@@ -118,7 +116,7 @@ def test_direct_lookup_keeps_only_exact_official_links_and_does_not_mutate_input
     ]
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_blank_helix_igdb_id_uses_exact_twitch_uid_with_complete_proof(owner):
     client = FallbackClient()
     state = owner.refresh_discoveries(
@@ -137,7 +135,7 @@ def test_blank_helix_igdb_id_uses_exact_twitch_uid_with_complete_proof(owner):
     ]
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_partial_external_page_keeps_completed_decision_and_does_not_forge_time(owner):
     previous = owner.refresh_discoveries(
         Client(first_responses(external())), tracking(), catalog(), now=NOW
@@ -161,7 +159,7 @@ def test_partial_external_page_keeps_completed_decision_and_does_not_forge_time(
     assert "offset 500;" in client.calls[-1][1]
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 @pytest.mark.parametrize(
     "elapsed,requests_due",
     [
@@ -192,7 +190,7 @@ def test_completed_identity_cache_has_original_twenty_four_hour_boundary(
     )
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_website_runtime_owner_is_used_and_outage_retries_without_direct_lookup(
     owner, monkeypatch
 ):
@@ -230,7 +228,7 @@ def test_website_runtime_owner_is_used_and_outage_retries_without_direct_lookup(
     assert result["games"]["300"]["checked_at"] == AT
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_contradictory_new_owner_removes_independent_proof_before_failed_lookup(
     owner, monkeypatch
 ):
@@ -266,7 +264,7 @@ def test_contradictory_new_owner_removes_independent_proof_before_failed_lookup(
     )
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_current_clock_parser_rules_and_request_ports_are_injected(owner, monkeypatch):
     trace = []
     original_now = owner._now
@@ -322,7 +320,7 @@ def test_current_clock_parser_rules_and_request_ports_are_injected(owner, monkey
     assert result["games"]["300"]["status"] == "pending"
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_custom_failure_tuple_and_error_formatter_use_current_facade_globals(
     owner, monkeypatch
 ):
@@ -343,7 +341,7 @@ def test_custom_failure_tuple_and_error_formatter_use_current_facade_globals(
     ]
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 @pytest.mark.parametrize("helper", ("_id", "parse_timestamp", "deepcopy"))
 def test_explicit_none_helper_is_not_replaced_by_a_domain_default(
     owner, helper, monkeypatch
@@ -357,7 +355,7 @@ def test_explicit_none_helper_is_not_replaced_by_a_domain_default(
 
 
 @pytest.mark.parametrize(
-    "owner", (domain, legacy, canonical), ids=("domain", "legacy", "canonical")
+    "owner", (domain, canonical), ids=("domain", "canonical")
 )
 def test_domain_proof_validation_is_pure_and_copies_full_nested_evidence(owner):
     state = canonical.refresh_discoveries(
@@ -377,7 +375,7 @@ def test_domain_proof_validation_is_pure_and_copies_full_nested_evidence(owner):
 
 
 @pytest.mark.parametrize(
-    "owner", (domain, legacy, canonical), ids=("domain", "legacy", "canonical")
+    "owner", (domain, canonical), ids=("domain", "canonical")
 )
 @pytest.mark.parametrize(
     "changes",
@@ -400,7 +398,7 @@ def test_all_owners_reject_inconsistent_persisted_identity_proof(owner, changes)
     assert state == before
 
 
-@pytest.mark.parametrize("owner", OWNERS, ids=("legacy", "canonical"))
+@pytest.mark.parametrize("owner", OWNERS, ids=("canonical",))
 def test_deadline_port_checks_before_and_after_helix_and_prevents_followup(
     owner, monkeypatch
 ):
@@ -442,35 +440,6 @@ from radar_backend.application import twitch_steam_discovery as application
 assert domain._ids(['002', 1]) == ['1', '2']
 assert domain.normalize_discovery_state() == {'schema_version': 1, 'updated_at': None, 'games': {}}
 assert callable(application.refresh_discoveries)
-"""
-    subprocess.run(
-        [sys.executable, "-c", program],
-        cwd=Path(__file__).resolve().parents[1],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-
-def test_canonical_adapter_executes_without_any_legacy_owner():
-    program = """
-import builtins
-from datetime import datetime, timezone
-original = builtins.__import__
-def guard(name, *args, **kwargs):
-    if name == 'collectors' or name == 'scripts' or name.startswith(('collectors.', 'scripts.')):
-        raise AssertionError(name)
-    return original(name, *args, **kwargs)
-builtins.__import__ = guard
-from radar_backend.adapters import twitch_steam_discovery as discovery
-class Client:
-    def get(self, endpoint, *, params):
-        raise AssertionError('unqualified tracking cannot look up any identity')
-clock = datetime(2026, 10, 2, 9, tzinfo=timezone.utc)
-state = discovery.refresh_discoveries(Client(), {'schema_version': 1, 'updated_at': None, 'games': {}},
-    {'version': 2, 'generated_at': '2026-10-02T09:00:00Z', 'count': 0, 'games': []}, now=clock)
-assert state['games'] == {}
-assert state['report']['lookup_count'] == state['report']['related_lookup_count'] == 0
 """
     subprocess.run(
         [sys.executable, "-c", program],

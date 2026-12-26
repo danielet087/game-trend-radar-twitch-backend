@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from scripts.store_twitch_snapshot import merge_discovery_state
+from radar_backend.adapters.twitch_snapshot import merge_discovery_state
 from tests.test_twitch_steam_website_identity import APPID, IGDB_ID, TWITCH_ID, proof
 
 

@@ -9,11 +9,10 @@
 | adapters | `radar_backend/adapters/twitch_http.py` | Twitch OAuth／Helix client、既有重試、請求間隔與期限 |
 | state | `radar_backend/state/json_inputs.py`、`validation.py`、`json_snapshot.py` | JSON 讀取／驗證與本機快照寫入；損毀狀態不替換成空表 |
 | jobs | `radar_backend/jobs/twitch.py`、`twitch_cli.py`、`twitch_report.py` | 參數、環境、憑證檢查、用例協調與文字摘要 |
-| 相容入口 | `collectors/` 中的 feature 模組、`scripts/store_twitch_snapshot.py` | 薄 façade 注入原入口當下的 helpers，正式 composition 使用 `radar_backend/` owner |
 | publication | `radar_backend/publication/twitch.py`、`radar_core.publication` | 凍結收集輸出，對最新前端合併，限指定 JSON 的單一 commit，有限次重試並等待實際 push 確認 |
 | publication job | `radar_backend/jobs/publish_twitch.py`、`scripts/publish_frontend.sh` | 憑證／CLI、暫存 clone、安全 Git adapter、成功後的發布回條；shell 僅保留相容入口 |
 
-`scripts/update_twitch.py` 保留原 CLI，以及 `collect_twitch`、`write_json`、`build_parser` 等相容入口。它在呼叫 runner 時明確傳入當前的 collector／writer，因此既有 monkeypatch 不會落到未使用的匯入名稱。`collectors/twitch_live.py` 仍 re-export 同一個 `TwitchClient`、`TwitchGame`、期限錯誤與 JSON writer；沒有模組 alias，也沒有第二份 HTTP client 實作。既有 tracking loader／collection guard 的驗證函式繼續可從原路徑匯入。
+`scripts/update_twitch.py` 保留原 CLI，以及 `collect_twitch`、`write_json`、`build_parser` 等相容入口。它在呼叫 runner 時明確傳入當前的 collector／writer，因此既有 monkeypatch 不會落到未使用的匯入名稱。既有 tracking loader／collection guard 的驗證函式繼續可從原路徑匯入。
 
 application 可使用記憶體 input store 與假的 collector，不需環境變數、檔案或 API。正式 composition 則使用驗證 JSON 的 input store 與原 collector。所有 CLI 參數、預設 7,000 人初次收錄、API 次數、25 分鐘期限、followers 快取、來源聯集與 snapshot schema 維持。
 
@@ -61,7 +60,7 @@ Census 保留 1,500 秒共用期限、1,200 Helix 次數與所有既有分頁設
 
 初次 Twitch 收錄保留 7,000 人門檻與既有證據，已收錄成員則獨立持續觀測，排行榜缺席、觀看下降或 badge 消失不會移除有效追蹤。Twitch 與每個 Steam AppID 的來源成員按 Twitch ID 聯集；只要一個來源仍有效就保持 active。Steam 未上市不能提前成為近期上市成員，Twitch 的未上市證據可保持原追蹤；IGDB 日期仍優先於較弱的 Twitch 日期，30 天期限、永久排除、catalog 移除與 mapping 變更規則保持。真實完整零人數 census 可保存，失敗 census 不偽裝成零，也不替換先前觀測。
 
-Followers 只查 public total，使用既有 app token 與同一 client。快取有效期保留 24 小時半開區間；未知 total 單輪不重試、超過 1,000 Followers 且至少 10 viewers 才進 filtered audience，有任何未知值則 median 保持空值。每 50 個成功查詢保存一次 cache，結尾及例外路徑仍 finally 保存；次數／時間／collection deadline、三次連續失敗、429／401／403 停止與已快取結果可在停止後使用的行為保持。Cache 的 JSON 格式、tempfile、atomic replace、清理與 IO 容錯範圍不變。
+Followers 只查 public total，使用既有 app token 與同一 client。快取有效期保留 24 小時半開區間；未知 total 單輪不重試、超過 1,000 Followers 且至少 10 viewers 才進 filtered audience，有任何未知值則 median 保持空值。每 200 個成功查詢保存一次 cache，結尾及例外路徑仍 finally 保存；次數／時間／collection deadline、三次連續失敗、429／401／403 停止與已快取結果可在停止後使用的行為保持。Cache 的 JSON 格式、tempfile、atomic replace、清理與 IO 容錯範圍不變。
 
 Newness 日期試驗保留 Twitch originalReleaseDate 14 天、IGDB 30 天與 metadata 24 小時窗口，涵蓋未上市日期，並保持其無法證實官方 NEW badge 的來源標記。已用於收集的 IGDB 決定會被重用，避免跨 30 天邊界造成接受觀測與報告矛盾；retrospective 比對仍以 badge 的觀測時間評估，不冒稱同時觀測。
 
@@ -131,7 +130,7 @@ Snapshot 在原讀檔及完整驗證順序後保存真實小時 history、latest
 資料庫只有一把全域的鎖。後端每天那次連備份的同步要握約 10 分鐘，其他工作等鎖最多 180 秒，等不到就是 `LEASE_BUSY`。11-26 01:00、11-30 01:00、12-03 03:00（台灣）三個小時都是追隨數快取存檔時等不到鎖，整輪收集失敗。
 
 - `state/twitch_followers.py`：資料庫忙（`LEASE_BUSY`、`TIME_BUDGET_EXCEEDED`、一直被搶先寫的 `STALE_GENERATION`）時，讀取丟出 `CacheUnavailable`（`OSError`，收集從空快取開始），保存回傳 `False` 並記一行警告。其他資料庫錯誤照舊停止。
-- `application/twitch_audience.py`：每 50 筆的中途存檔有一次沒存進，那一輪就不再中途存（每次可能卡 180 秒，平行查詢時還握著 resolver 的鎖），最後的保存照常試一次。
+- `application/twitch_audience.py`：每 200 筆的中途存檔有一次沒存進，那一輪就不再中途存（每次可能卡 180 秒，平行查詢時還握著 resolver 的鎖），最後的保存照常試一次。
 - `jobs/publish_twitch.py`：發布遇到資料庫忙，用新的暫存資料夾把同一份凍結結果再發布，最多共 3 次。其他錯誤不重試；收集好的 JSON 一直留著。
 - Worker（`scheduler/cloudflare/src/worker.mjs`）：第 15、30 分的補派讀該次執行的 jobs，`collect` 失敗就照失敗的規則補（結束 10 分鐘後、一小時最多兩次）。讀不到 jobs 時不補派，回報 `blocked`。
 - 測試用真的鎖：`tests/database.py` 的 `BackupHoldsLease` 讓另一個擁有者握著 SQLite 裡的鎖，等待用假的時鐘，不必真的等 180 秒。
@@ -145,3 +144,16 @@ python -m scripts.update_twitch --help
 ```
 
 分層檢查覆蓋注入的用例、輸入損毀停止、正式 guard、HTTP 期限、舊 CLI 的 collector／writer patch、摘要保留及 domain 不依賴 IO。發布測試使用 SQLite 資料庫，驗證一次提交包含全部 JSON、遇到並行寫入後以最新快照重新合併、重送同一批次不產生新世代、過期結果不回寫最新時段、清除舊成功回條，以及損毀／重複 key／非有限值來源先於資料庫停止。CI 不呼叫正式 API，也連不到正式資料庫。
+
+## 刪掉沒有人用的舊入口
+
+前面各批寫到的相容入口已經沒有 workflow 會執行，測試卻有一大半在測它們，所以整批刪掉，測試改成直接測正式的那份：
+
+| 刪掉的 | 改用 |
+| --- | --- |
+| `collectors/` 整個資料夾 | `radar_backend/adapters/` 同名模組（`twitch_live` 是 `twitch_http`） |
+| `scripts/store_twitch_snapshot.py`、`jobs/store_twitch_snapshot.py` | `adapters/twitch_snapshot.py`，由發布流程呼叫 |
+| `jobs/collect_twitch.py` | `scripts/update_twitch.py` |
+| `jobs/load_frontend_inputs.py`、`adapters/frontend_inputs.py` | `scripts/load_twitch_tracking.py`、`adapters/database_inputs.py` |
+| `scripts/reconcile_steam_metadata.py` | 無；它改的是前端 Git 裡的資料檔，資料已經不在 Git |
+| `scripts/probe_igdb_hypes.py` | 無；一次性測試，workflow 早已移除 |

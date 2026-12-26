@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from collectors.steam_twitch_mapping import METHOD, normalize_steam_catalog
-from collectors.twitch_candidates import collect_candidates
-from collectors.twitch_newness import timestamp
-from collectors.twitch_tracking import (
+from radar_backend.adapters.steam_twitch_mapping import METHOD, normalize_steam_catalog
+from radar_backend.adapters.twitch_candidates import collect_candidates
+from radar_backend.adapters.twitch_newness import timestamp
+from radar_backend.adapters.twitch_tracking import (
     enroll_observation, enroll_steam_mapping, normalize_tracking_state,
     reconcile_steam_catalog, reconcile_tracking_entry,
 )
@@ -52,8 +52,8 @@ def stub_mapping(monkeypatch, *, matched=True):
             for entry in result["games"].values():
                 entry.update(status="unmatched", twitch_game_id=None, igdb_id=None)
         return result
-    monkeypatch.setattr("collectors.steam_twitch_mapping.refresh_mappings", refresh)
-    monkeypatch.setattr("collectors.twitch_steam_discovery.refresh_discoveries",
+    monkeypatch.setattr("radar_backend.adapters.steam_twitch_mapping.refresh_mappings", refresh)
+    monkeypatch.setattr("radar_backend.adapters.twitch_steam_discovery.refresh_discoveries",
                         lambda *args, **kwargs: {"schema_version": 1, "updated_at": timestamp(NOW), "games": {}})
 
 
@@ -64,7 +64,7 @@ def collect(tmp_path, client, payload=None, tracking=None, **kwargs):
 
 
 def test_steam_port_with_old_global_date_and_not_new_bypasses_admission_filters(tmp_path, monkeypatch):
-    from scripts.store_twitch_snapshot import validate_snapshot
+    from radar_backend.adapters.twitch_snapshot import validate_snapshot
     stub_mapping(monkeypatch)
     stub_hints(monkeypatch, {"101": timestamp(NOW - timedelta(days=500))})
     client = FakeClient([("games/top", page([game(1, "101")])), ("streams", page([stream(1, 11, 200)]))])
@@ -82,7 +82,7 @@ def test_steam_port_with_old_global_date_and_not_new_bypasses_admission_filters(
 
 @pytest.mark.parametrize("counts", [[], [400]])
 def test_two_steam_appids_and_twitch_membership_share_one_census_and_followers(tmp_path, monkeypatch, counts):
-    from collectors.twitch_audience import FollowerResolver
+    from radar_backend.adapters.twitch_audience import FollowerResolver
     stub_mapping(monkeypatch)
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
@@ -264,8 +264,8 @@ def test_delayed_release_pauses_prelaunch_tracking_and_keeps_the_first_receipt()
 
 @pytest.mark.parametrize("twitch_member", [False, True])
 def test_prelaunch_steam_game_is_counted_without_follower_lookups(tmp_path, monkeypatch, twitch_member):
-    from collectors.twitch_audience import FollowerResolver
-    from scripts.store_twitch_snapshot import validate_snapshot
+    from radar_backend.adapters.twitch_audience import FollowerResolver
+    from radar_backend.adapters.twitch_snapshot import validate_snapshot
     stub_mapping(monkeypatch)
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)

@@ -1,4 +1,4 @@
-"""Membership behavior shared by pure rules, canonical composition, and legacy CLI callers."""
+"""Membership behavior shared by the pure rules and the collection composition."""
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -12,7 +12,6 @@ NOW = datetime(2026, 9, 29, 16, 0, tzinfo=timezone.utc)
 OWNERS = (
     "radar_backend.domain.twitch_tracking",
     "radar_backend.adapters.twitch_tracking",
-    "collectors.twitch_tracking",
 )
 
 

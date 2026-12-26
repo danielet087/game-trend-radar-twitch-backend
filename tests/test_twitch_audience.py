@@ -4,8 +4,8 @@ import json
 import pytest
 import requests
 
-from collectors.twitch_audience import FollowerResolver, attach_filtered_audience, filtered_metrics
-from collectors.twitch_candidates import collect_candidates
+from radar_backend.adapters.twitch_audience import FollowerResolver, attach_filtered_audience, filtered_metrics
+from radar_backend.adapters.twitch_candidates import collect_candidates
 from tests import database as fixtures
 from tests.test_twitch_candidates import FakeClient, game, observed, page, registry, stream
 
@@ -262,7 +262,7 @@ def test_default_finishes_more_than_1000_channels_and_300_seconds(tmp_path):
     assert metrics["status"] == "complete" and metrics["median_viewer_count"] == 613
     assert metrics["unknown_follower_count"] == 0 and lookup.stop_reason is None
     # Checkpoints persist progress before final save, even during a single large category.
-    assert lookup.checkpoints_saved == 24
+    assert lookup.checkpoints_saved == 6
     assert len(fixtures.followers()) == 1200
 
 

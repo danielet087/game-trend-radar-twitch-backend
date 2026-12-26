@@ -5,9 +5,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from collectors.steam_twitch_mapping import normalize_steam_catalog
-from collectors.twitch_newness import timestamp
-from collectors.twitch_tracking import (
+from radar_backend.adapters.steam_twitch_mapping import normalize_steam_catalog
+from radar_backend.adapters.twitch_newness import timestamp
+from radar_backend.adapters.twitch_tracking import (
     enroll_observation, enroll_steam_mapping, normalize_tracking_state, reconcile_steam_catalog,
     reconcile_tracking_entry,
 )
@@ -327,7 +327,7 @@ def test_a_saved_count_of_watched_hours_must_be_real(hits):
 
 
 def test_collection_counts_a_watched_hour_and_the_state_can_be_saved(tmp_path, monkeypatch):
-    from collectors.twitch_candidates import collect_candidates
+    from radar_backend.adapters.twitch_candidates import collect_candidates
     from radar_backend.adapters.twitch_snapshot import store_snapshot
 
     launch = NOW - DAY * 28
@@ -356,7 +356,7 @@ def test_collection_measures_a_waiting_game_and_revives_it_at_the_threshold(tmp_
     client = FakeClient([("games/top", page([game(1, "101"), game(2, "102")])),
                          ("streams", page([stream(1, 11, 9000)])), ("streams", page([stream(2, 22, 100)]))])
     stub_hints(monkeypatch, {"101": timestamp(EA), "102": timestamp(NOW - DAY * 300)})
-    from collectors.twitch_candidates import collect_candidates
+    from radar_backend.adapters.twitch_candidates import collect_candidates
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
                                 registry_path=registry(tmp_path), tracking_state=state)
     revived = result["tracking_state"]["games"]["1"]
@@ -377,7 +377,7 @@ def test_collection_checks_igdb_for_waiting_games_outside_the_directory(tmp_path
     assert awaiting_launch(entry)
     batches = stub_hints(monkeypatch, {"101": timestamp(launch)})
     client = FakeClient([("games/top", page([])), ("games", page([game(1, "101")])), ("streams", page([]))])
-    from collectors.twitch_candidates import collect_candidates
+    from radar_backend.adapters.twitch_candidates import collect_candidates
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
                                 registry_path=registry(tmp_path), tracking_state=state)
     assert ["101"] in batches

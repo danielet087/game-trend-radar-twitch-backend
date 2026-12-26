@@ -161,7 +161,7 @@ def test_legacy_cli_uses_patched_collector_and_writer_with_real_summary(tmp_path
 
 
 def test_http_identity_and_deadline_are_preserved(monkeypatch):
-    from collectors import twitch_live
+    from radar_backend.adapters import twitch_http as twitch_live
     from radar_backend.adapters import twitch_http
     from radar_backend.domain.twitch import CollectionDeadlineExceeded, TwitchGame
 

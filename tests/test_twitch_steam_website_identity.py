@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 import pytest
 import requests
 
-from collectors import twitch_steam_website_identity as identity
-from collectors.twitch_live import CollectionDeadlineExceeded
+from radar_backend.adapters import twitch_steam_website_identity as identity
+from radar_backend.adapters.twitch_http import CollectionDeadlineExceeded
 
 NOW = datetime(2026, 10, 3, 16, tzinfo=timezone.utc)
 CHECKED = "2026-10-03T16:00:00Z"

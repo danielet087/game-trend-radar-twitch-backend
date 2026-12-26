@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from collectors.twitch_newness import attach_experiments, evaluate_date, load_release_dates
+from radar_backend.adapters.twitch_newness import attach_experiments, evaluate_date, load_release_dates
 from scripts.import_twitch_release_dates import extract_records
 
 NOW = datetime(2026, 9, 29, 12, tzinfo=timezone.utc)

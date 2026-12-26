@@ -5,7 +5,7 @@ import json
 import pytest
 import requests
 
-from collectors.steam_twitch_mapping import (
+from radar_backend.adapters.steam_twitch_mapping import (
     METHOD, normalize_mapping_state, normalize_steam_catalog, refresh_mappings,
 )
 

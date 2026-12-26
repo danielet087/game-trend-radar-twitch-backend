@@ -7,7 +7,7 @@ from radar_core.storage import primary
 from radar_core.storage.sql import StorageError
 from scripts import load_twitch_tracking as loader
 from tests import database as fixtures
-from scripts.store_twitch_snapshot import merge_tracking_state, store_snapshot
+from radar_backend.adapters.twitch_snapshot import merge_tracking_state, store_snapshot
 
 
 def tracking_state(game_id="1", at="2026-09-28T17:17:00Z", *, first="2026-09-27T16:00:00Z", status="active"):

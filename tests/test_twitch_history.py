@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from scripts.store_twitch_snapshot import store_snapshot
+from radar_backend.adapters.twitch_snapshot import store_snapshot
 
 
 def snapshot(at="2026-09-28T16:30:00Z", status="pending", viewers=10000):
@@ -75,7 +75,7 @@ def test_history_preserves_experiment_without_promoting_pending_to_official_new(
 
 
 def test_igdb_window_change_and_later_exclusion_preserve_original_history(tmp_path):
-    from collectors.twitch_newness import evaluate_date, parse_timestamp
+    from radar_backend.adapters.twitch_newness import evaluate_date, parse_timestamp
 
     old = snapshot("2026-09-28T16:07:00Z")
     old["candidate_games"][0]["release_experiment"] = {
