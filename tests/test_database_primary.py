@@ -200,3 +200,24 @@ def test_igdb_workflow_reads_and_publishes_only_the_database():
     text = workflow("collect-nintendo.yml")
     assert "TURSO_DATABASE_URL" in text and "TURSO_AUTH_TOKEN" in text
     assert "python -m scripts.load_state --output input/nintendo_master.json" in text
+
+
+def test_the_hourly_launch_looks_hold_no_secret_and_share_their_cache_with_the_daily_collection():
+    looks, daily = workflow("watch-nintendo-launches.yml"), workflow("collect-nintendo.yml")
+    assert "secrets." not in looks and "TURSO" not in looks and "schedule:" not in looks
+    assert "slot=${{ inputs.target_slot || 'manual' }}" in looks
+
+    def caches(text, action):
+        return {(re.search(r"path: (\S+)", step)[1], re.search(r"key: (nintendo-watch-\w+-)", step)[1])
+                for step in steps(text) if f"actions/cache/{action}@" in step}
+    names = {("nintendo/watch/list", "nintendo-watch-list-"), ("nintendo/watch/seen", "nintendo-watch-seen-")}
+    # GitHub finds a cache only under the very path it was saved with.
+    assert caches(looks, "restore") == caches(daily, "restore") == names
+    assert caches(looks, "save") | caches(daily, "save") == names and not caches(looks, "save") & caches(daily, "save")
+    for text in (looks, daily):
+        for step in steps(text):
+            if "actions/cache/restore@" in step:
+                assert re.search(r"restore-keys: (\S+)", step)[1] == re.search(r"key: (nintendo-watch-\w+-)", step)[1]
+        assert "watch/list/list.json" in text and "watch/seen/seen.json" in text
+    # What an input holds reaches the shell only as an environment variable.
+    assert "${{ inputs.probe }}" not in looks.split("run: |", 1)[1]

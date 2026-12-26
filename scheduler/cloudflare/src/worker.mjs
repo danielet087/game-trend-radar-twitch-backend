@@ -311,7 +311,7 @@ export async function checkAndDispatch(env, { now = Date.now(), fetchImpl = fetc
   return { ...base, action: "dispatch", reason: "missing_published_collection", attempts: attemptCount + 1, ...created };
 }
 
-// New jobs are opt-in through RADAR_ENABLED_JOBS; production enables all fourteen.
+// New jobs are opt-in through RADAR_ENABLED_JOBS; production enables all fifteen.
 // An absent or empty list retains the Twitch-only monitor for rollback.
 // Destinations cannot be configured by callers or redirected by an API response.
 export const SCHEDULE_JOBS = Object.freeze([
@@ -335,6 +335,10 @@ export const SCHEDULE_JOBS = Object.freeze([
   // remain in their own repository. This reuses the existing 30-minute tick.
   { id: "nintendo_daily", repo: "game-trend-radar-twitch-backend", workflow: "collect-nintendo.yml", enabled: false,
     minute: 30, taipeiHours: [8] },
+  // Whether tonight's NS and NS2 games are on sale yet, the hours around the
+  // eShops' midnights (the owner, 2026-12-22). No launch tonight: it ends at once.
+  { id: "nintendo_watch", repo: "game-trend-radar-twitch-backend", workflow: "watch-nintendo-launches.yml", enabled: false,
+    minute: 5, taipeiHours: [22, 23, 0, 1, 2, 3, 4] },
   // The site's own jobs run in this public repository; its code is read from its own.
   { id: "frontend_insights", repo: "game-trend-radar-twitch-backend", workflow: "radar-insights.yml", enabled: false, minute: 17 },
   // Maintenance runs. GitHub's own cron for them is best-effort (the hourly
@@ -714,7 +718,7 @@ export async function checkScheduledJobs(env, {
   // working Twitch monitor. Every network request retains timeout/redirect rules.
   const checkDue = async ({ job_id, target_slot, retry }) => {
     if (!enabled.has(job_id)) return { job_id, target_slot, action: "skip", reason: "job_staged" };
-    const hourly = ["twitch", "steam_catchup", "frontend_insights", "frontend_watchdog", "frontend_pages"].includes(job_id);
+    const hourly = ["twitch", "steam_catchup", "nintendo_watch", "frontend_insights", "frontend_watchdog", "frontend_pages"].includes(job_id);
     if (hourly ? hourSlot(epoch) !== hourSlot(scheduledEpoch) : taipeiDay(epoch) !== taipeiDay(scheduledEpoch)) {
       return { job_id, target_slot, action: "skip", reason: "stale_cron_delivery" };
     }
