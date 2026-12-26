@@ -82,6 +82,8 @@ test("Taiwan midnight, year boundaries and daily times produce exact UTC minute 
     ["2027-01-01T01:30:00+08:00", "steam_descriptions", "2026-12-31T17:30:00Z"],
     ["2026-10-03T08:30:00+08:00", "nintendo_daily", "2026-10-03T00:30:00Z"],
     ["2027-01-01T08:30:00+08:00", "nintendo_daily", "2027-01-01T00:30:00Z"],
+    ["2026-12-31T22:05:00+08:00", "nintendo_watch", "2026-12-31T14:05:00Z"],
+    ["2027-01-01T00:05:00+08:00", "nintendo_watch", "2026-12-31T16:05:00Z"],
     ["2026-10-03T12:17:00+08:00", "frontend_insights", "2026-10-03T04:17:00Z"],
     ["2026-10-03T12:05:00+08:00", "twitch", "2026-10-03T04:00:00Z"],
     ["2026-10-03T12:17:00+08:00", "frontend_watchdog", "2026-10-03T04:17:00Z"],
@@ -117,6 +119,23 @@ test("Nintendo is due once a day at Taiwan 08:30 without altering the other 30-m
     assert.ok(!scheduledJobs(`2026-10-03T08:${String(minute).padStart(2, "0")}:00+08:00`)
       .some((item) => item.job_id === "nintendo_daily"));
   }
+});
+
+test("the launch looks run hourly from Taiwan 22:05 to 04:05, beside Twitch, and never in a later hour", async () => {
+  for (let hour = 0; hour < 24; hour += 1) {
+    const at = (minute) => scheduledJobs(`2026-10-03T${String(hour).padStart(2, "0")}:${minute}:00+08:00`).map((item) => item.job_id);
+    assert.deepEqual(at("05"), hour >= 22 || hour <= 4 ? ["twitch", "nintendo_watch"] : ["twitch"]);
+    for (const minute of ["00", "15", "17", "30", "45"]) assert.ok(!at(minute).includes("nintendo_watch"));
+  }
+  const api = fixture();
+  assert.equal((await check(api, "2026-10-05T23:05:00+08:00", onlyJob("nintendo_watch")))
+    .find((item) => item.job_id === "nintendo_watch").action, "dispatch");
+  const [post] = api.posts().filter(({ url }) => url.pathname.endsWith("/watch-nintendo-launches.yml/dispatches"));
+  assert.deepEqual(JSON.parse(post.options.body).inputs, { target_slot: "2026-10-05T15:05:00Z", trigger_source: "cloudflare" });
+  const late = fixture();
+  const results = await check(late, "2026-10-03T23:01:00+08:00", onlyJob("nintendo_watch"), "2026-10-03T22:05:00+08:00");
+  assert.equal(results.find((item) => item.job_id === "nintendo_watch").reason, "stale_cron_delivery");
+  assert.equal(late.posts().length, 0);
 });
 
 test("description refresh runs every six hours on the existing 30-minute tick", () => {

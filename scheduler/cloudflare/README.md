@@ -1,6 +1,6 @@
 # Game Trend Radar 排程控制器（Cloudflare Workers）
 
-十五項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；前端分析（`frontend_insights`）和看門狗（`frontend_watchdog`）第 45 分也再看一次，第 17 分之後沒有任何執行（沒派出）、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-17 起；失敗的執行不補，交給它們自己的警示）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
+十六項定時工作統一由既有 Cloudflare Worker 觸發，使用單一 Cron `0,5,15,17,30,45 * * * *`，每天 144 個 tick。每次只檢查原定 Cron 分鐘到期的工作：Twitch 每小時第 05 分檢查當小時是否缺少資料，第 15、30 分在該分鐘自己的工作之後再看一次，只補派那一小時還沒開始、或執行都失敗的收集（成功看該次執行的 job：`collect` 設了 continue-on-error，失敗時整個執行仍是成功；job 都成功的交給 workflow 自己的資料庫檢查，不再派第二次）；官方 Followers（`steam_catchup`）第 15 分也再看一次，只補派那一小時整點完全沒有派出的那一輪（2026-11-27 起）；網站部署（`frontend_pages`）第 45 分再看一次，第 30 分之後沒有成功的部署、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-04 起）；前端分析（`frontend_insights`）和看門狗（`frontend_watchdog`）第 45 分也再看一次，第 17 分之後沒有任何執行（沒派出）、也沒有正在跑的，就用第 45 分的 slot 補派一次（2026-12-17 起；失敗的執行不補，交給它們自己的警示）；其餘工作依下表執行。Python 與資料發布繼續在 GitHub Actions 執行；Worker 只查狀態與派發 workflow，不需要 KV 或常駐伺服器，也沒有可由網頁呼叫的執行端點。每個 tick 的決定記在 D1 `radar-scheduler-log`（見「派工紀錄」）。
 
 ## 正式排程與設定
 
@@ -15,6 +15,7 @@
 | `steam_content` | 每日 07:30、19:30 | `game-trend-radar-content-backend` | `steam-catalog-reconcile.yml` | — |
 | `steam_descriptions` | 每日 01:30／07:30／13:30／19:30 | `game-trend-radar-content-backend` | `steam-description-refresh.yml` | — |
 | `nintendo_daily` | 每日 08:30 | `game-trend-radar-twitch-backend`（憑證執行入口） | `collect-nintendo.yml` | — |
+| `nintendo_watch` | 每晚 22:05～04:05，每小時 | `game-trend-radar-twitch-backend` | `watch-nintendo-launches.yml` | — （沒有遊戲要上市的晚上馬上結束） |
 | `frontend_insights` | 每小時第 17 分；第 45 分補派（第 17 分之後沒有任何執行才派） | `game-trend-radar-twitch-backend` | `radar-insights.yml` | — |
 | `frontend_watchdog` | 每小時第 17 分 | `game-trend-radar-twitch-backend` | `radar-watchdog.yml` | `scheduler_token_expires_at`（Worker 自己 token 的到期日，`none` 或 UTC 時間；查不到為 `unknown`） |
 | `storage_retention` | 每日 04:30 | `game-trend-radar-backend` | `storage-evidence-retention.yml` | — （排程派發即套用，單次上限 200 筆） |
@@ -28,11 +29,11 @@ IGDB（NS／NS2／PS5）的收集程式與候選資料位於獨立的 `game-tren
 
 簡介補查使用獨立的 `steam_descriptions` workflow 與 concurrency，每六小時重用既有 30 分 Cron tick，不增加 tick，也不需要新的 Secret 或 PAT 儲存庫權限。它依各遊戲的簡介期限與失敗冷卻決定本輪工作；當天較早時段成功不會略過下一時段。07:30／19:30 可與內容對帳並行，發布端必須從最新前端資料合併、保留有效簡介並讓官方中文優先，沒有中文時顯示英文原文。
 
-Twitch 以外的十四個 workflow 接受 `target_slot` 與 `trigger_source=cloudflare`；`target_slot` 使用原定到期時刻的 UTC ISO 字串，包含分鐘，並且 `run-name` 須含獨立 `slot=<同一時刻>` 欄位。例如 `Steam growth | slot=2026-10-02T17:15:00Z | cloudflare`。Twitch 仍使用 UTC 整點小時作為 slot。
+Twitch 以外的十五個 workflow 接受 `target_slot` 與 `trigger_source=cloudflare`；`target_slot` 使用原定到期時刻的 UTC ISO 字串，包含分鐘，並且 `run-name` 須含獨立 `slot=<同一時刻>` 欄位。例如 `Steam growth | slot=2026-10-02T17:15:00Z | cloudflare`。Twitch 仍使用 UTC 整點小時作為 slot。
 
 正式設定如下，`wrangler.toml` 是 Git 連接及 CLI 部署時的設定來源：
 
-- `RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_backend,credentials_twitch,credentials_content,frontend_pages"`；Twitch 保持內建啟用。網站部署（`frontend_pages`，2026-11-18 起）沒有 GitHub 原生 cron 備援：Worker 停止時收集也一起停止；最近一次部署上線超過 3 小時，看門狗會開警示。維護工作（2026-11-16 起加入）的 GitHub 原生 cron 只是盡力而為（每小時的 storage sync 實際每 4–6 小時才跑一次），因此改由這裡派發，原生 cron 保留作備援。
+- `RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,nintendo_watch,frontend_watchdog,storage_retention,twitch_archive,credentials_backend,credentials_twitch,credentials_content,frontend_pages"`；Twitch 保持內建啟用。網站部署（`frontend_pages`，2026-11-18 起）沒有 GitHub 原生 cron 備援：Worker 停止時收集也一起停止；最近一次部署上線超過 3 小時，看門狗會開警示。維護工作（2026-11-16 起加入）的 GitHub 原生 cron 只是盡力而為（每小時的 storage sync 實際每 4–6 小時才跑一次），因此改由這裡派發，原生 cron 保留作備援。
 - `crons = ["0,5,15,17,30,45 * * * *"]`，只保留這一個 Cron。
 - `SCHEDULER_LOG`：D1 `radar-scheduler-log` 的 binding，存每個 tick 的決定（見「派工紀錄」）。
 - 三個儲存庫的 workflow 已支援相應輸入、run-name 與既有 concurrency。每日刷新在真正重設進度前檢查 slot，避免相同時段重複重設。

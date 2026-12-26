@@ -20,7 +20,7 @@ FRONTEND_REPO = "game-trend-radar"
 # (2026-12-21); github.io only keeps a redirect page after it, so going back to
 # "github" needs github.io's full site back first.
 RECEIPT_SOURCE = "site"
-RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,frontend_watchdog,storage_retention,twitch_archive,credentials_backend,credentials_twitch,credentials_content,frontend_pages"
+RADAR_ENABLED_JOBS = "steam_daily,steam_catchup,steam_growth,steam_content,steam_descriptions,frontend_insights,nintendo_daily,nintendo_watch,frontend_watchdog,storage_retention,twitch_archive,credentials_backend,credentials_twitch,credentials_content,frontend_pages"
 
 # Every tick's decisions (due jobs, action, reason, the run GitHub created), kept 30 days.
 [[d1_databases]]
