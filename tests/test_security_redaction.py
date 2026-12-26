@@ -1,7 +1,7 @@
 import pytest
 import requests
 
-from collectors.twitch_live import TwitchClient
+from radar_backend.adapters.twitch_http import TwitchClient
 
 def test_twitch_oauth_posts_secret_in_body_and_sanitizes_http_error(monkeypatch):
     client = TwitchClient("client-example", "twitch-secret-test-value")

@@ -3,9 +3,9 @@ from datetime import timedelta
 
 import pytest
 
-from collectors.twitch_candidates import NON_GAME_IDS, IncompleteCollection, collect_candidates
-from collectors.twitch_newness import timestamp
-from collectors.twitch_tracking import enroll_observation, normalize_tracking_state
+from radar_backend.adapters.twitch_candidates import NON_GAME_IDS, IncompleteCollection, collect_candidates
+from radar_backend.adapters.twitch_newness import timestamp
+from radar_backend.adapters.twitch_tracking import enroll_observation, normalize_tracking_state
 from tests.test_twitch_candidates import NOW, FakeClient, game, observed, page, registry, stream, stub_hints
 
 # The follower totals of the last 24 hours are one database document.
@@ -59,7 +59,7 @@ def test_off_directory_tracked_game_is_still_collected(tmp_path, streams, viewer
 
 @pytest.mark.parametrize("viewers", [500, 8000])
 def test_active_tracking_survives_badge_not_new_and_no_release_lookup(tmp_path, viewers):
-    from scripts.store_twitch_snapshot import validate_snapshot
+    from radar_backend.adapters.twitch_snapshot import validate_snapshot
     client = FakeClient([("games/top", page([game(1, "101")])), ("streams", page([stream(1, 1, viewers)]))])
     result = collect_candidates(client_id="test", client_secret="test", client=client, now=NOW,
                                 registry_path=registry(tmp_path, {"1": observed("not_new")}),
@@ -180,7 +180,7 @@ def test_truncated_or_mismatched_state_fails_closed():
 
 
 def test_candidate_and_tracked_union_resolves_followers_once(tmp_path, monkeypatch):
-    from collectors.twitch_audience import FollowerResolver
+    from radar_backend.adapters.twitch_audience import FollowerResolver
     looked_up = []
     monkeypatch.setattr(FollowerResolver, "resolve", lambda self, user_id: looked_up.append(user_id) or 2001)
     client = FakeClient([("games/top", page([game(1, "101")])), ("streams", page([stream(1, 11, 8000)]))])

@@ -141,7 +141,7 @@ def test_attachment_retains_captured_igdb_decision_and_compares_at_badge_time():
 
 
 @pytest.mark.parametrize(
-    "module_name", ["collectors.twitch_newness", "radar_backend.adapters.twitch_newness"]
+    "module_name", ["radar_backend.adapters.twitch_newness"]
 )
 def test_newness_facades_resolve_current_callbacks(monkeypatch, module_name):
     import importlib
@@ -153,7 +153,7 @@ def test_newness_facades_resolve_current_callbacks(monkeypatch, module_name):
 
 
 @pytest.mark.parametrize(
-    "module_name", ["scripts.load_twitch_tracking", "radar_backend.adapters.frontend_inputs"]
+    "module_name", ["scripts.load_twitch_tracking"]
 )
 def test_input_facades_read_the_one_database_loader(monkeypatch, module_name):
     import importlib
@@ -164,5 +164,5 @@ def test_input_facades_read_the_one_database_loader(monkeypatch, module_name):
     monkeypatch.setattr(database_inputs, "load_tracking", lambda: {"registry": "alone"})
     assert facade.load_published_inputs() == {"bundle": "one snapshot"}
     assert facade.load_published_tracking() == {"registry": "alone"}
-    # Nothing in either facade can read a Git revision or a raw GitHub URL any more.
+    # Nothing here can read a Git revision or a raw GitHub URL any more.
     assert not {"frontend_head", "read_published_json", "urlopen", "subprocess"} & set(vars(facade))

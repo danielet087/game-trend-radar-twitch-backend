@@ -6,8 +6,8 @@ import json
 import pytest
 import requests
 
-from collectors.twitch_steam_discovery import normalize_discovery_state, refresh_discoveries
-from collectors.twitch_steam_website_identity import METHOD, PROVIDER
+from radar_backend.adapters.twitch_steam_discovery import normalize_discovery_state, refresh_discoveries
+from radar_backend.adapters.twitch_steam_website_identity import METHOD, PROVIDER
 from tests.test_twitch_steam_discovery import AT, NOW, Client, catalog, category, first_responses, tracking
 
 
@@ -25,7 +25,7 @@ def website_identity(at=AT, igdb_id="20"):
 
 
 def patch_lookup(monkeypatch, function):
-    monkeypatch.setattr("collectors.twitch_steam_website_identity.lookup_website_identity", function)
+    monkeypatch.setattr("radar_backend.adapters.twitch_steam_website_identity.lookup_website_identity", function)
 
 
 def discovered(monkeypatch):

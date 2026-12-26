@@ -3,9 +3,6 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 import json
-from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -52,42 +49,6 @@ def prior_tracking():
         NOW,
     )
     return state
-
-
-def test_formal_import_graph_runs_without_migrated_legacy_helpers():
-    code = """
-import importlib
-import importlib.abc
-import sys
-blocked = {'collectors.twitch_candidates', 'collectors.twitch_audience',
-           'collectors.twitch_tracking', 'collectors.twitch_newness',
-           'collectors.twitch_live', 'scripts.load_twitch_tracking'}
-class BlockMigrated(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname in blocked:
-            raise AssertionError('migrated legacy dependency: ' + fullname)
-sys.meta_path.insert(0, BlockMigrated())
-for name in ('radar_backend.jobs.collect_twitch', 'radar_backend.jobs.load_frontend_inputs',
-             'radar_backend.adapters.frontend_inputs', 'radar_backend.publication.twitch',
-             'scripts.update_twitch', 'scripts.store_twitch_snapshot',
-             'scripts.reconcile_steam_metadata',
-             'scripts.import_twitch_release_dates', 'scripts.probe_igdb_hypes'):
-    importlib.import_module(name)
-from radar_backend.jobs import collect_twitch, load_frontend_inputs
-from radar_backend.adapters import twitch_candidates, frontend_inputs
-assert collect_twitch.collect_twitch is twitch_candidates.collect_candidates
-assert load_frontend_inputs.load_published_inputs is frontend_inputs.load_published_inputs
-assert not blocked.intersection(sys.modules)
-"""
-    result = subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=Path(__file__).resolve().parents[1],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
 
 
 class FollowerResponse:
@@ -152,7 +113,7 @@ def test_collection_job_uses_real_census_audience_tracking_and_writes_only_compl
 ):
     from radar_backend.adapters import twitch_candidates
     from radar_backend.domain.collection import CollectionInputs, CollectionRequest
-    from radar_backend.jobs import collect_twitch
+    from scripts import update_twitch as collect_twitch
     from radar_backend.jobs.twitch import run_collection_job
     from radar_backend.state.json_snapshot import write_json
     from radar_core.publication import snapshot_revision
@@ -261,7 +222,7 @@ def test_a_collection_finishes_while_the_daily_backup_holds_the_database(tmp_pat
     """The follower cache waits for the lease, gives up and is skipped; the census is complete."""
     from radar_backend.adapters import twitch_candidates
     from radar_backend.domain.collection import CollectionInputs, CollectionRequest
-    from radar_backend.jobs import collect_twitch
+    from scripts import update_twitch as collect_twitch
     from radar_backend.jobs.twitch import run_collection_job
     from radar_backend.state.json_snapshot import write_json
 
@@ -297,7 +258,7 @@ def test_a_collection_finishes_while_the_daily_backup_holds_the_database(tmp_pat
 
 
 def test_canonical_frontend_inputs_come_from_one_database_snapshot(database, monkeypatch):
-    from radar_backend.adapters import database_inputs, frontend_inputs
+    from radar_backend.adapters import database_inputs
     from radar_core.storage import primary
 
     documents = {
@@ -316,7 +277,7 @@ def test_canonical_frontend_inputs_come_from_one_database_snapshot(database, mon
     monkeypatch.setattr(primary, "read_files", traced)
     monkeypatch.setattr(database_inputs, "datetime", FrozenDateTime)
     before = deepcopy(documents)
-    bundle = frontend_inputs.load_published_inputs()
+    bundle = database_inputs.load_inputs()
     head = fixtures.head(database)
     assert bundle["source_snapshot"] == bundle["steam_catalog"]["_source_snapshot"]
     assert bundle["source_snapshot"]["manifest_digest"] == head["manifest_digest"]

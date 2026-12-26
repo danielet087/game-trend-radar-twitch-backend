@@ -5,7 +5,7 @@ import json
 import pytest
 import requests
 
-from collectors.twitch_steam_discovery import METHOD, normalize_discovery_state, refresh_discoveries
+from radar_backend.adapters.twitch_steam_discovery import METHOD, normalize_discovery_state, refresh_discoveries
 
 NOW = datetime(2026, 10, 2, 9, tzinfo=timezone.utc)
 AT = "2026-10-02T09:00:00Z"

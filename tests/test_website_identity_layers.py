@@ -1,4 +1,4 @@
-"""The website chain runs through explicit ports and both public compositions."""
+"""The website chain runs through explicit ports and its public composition."""
 
 from copy import deepcopy
 import inspect
@@ -10,7 +10,6 @@ import types
 import pytest
 import requests
 
-from collectors import twitch_steam_website_identity as legacy
 from radar_backend.adapters import twitch_steam_website_identity as canonical
 from radar_backend.application import twitch_steam_website_identity as application
 from radar_backend.domain import twitch_steam_website_identity as rules
@@ -29,7 +28,7 @@ from tests.test_twitch_steam_website_identity import (
 )
 
 
-@pytest.fixture(params=[legacy, canonical], ids=["legacy", "canonical"])
+@pytest.fixture(params=[canonical], ids=["canonical"])
 def facade(request):
     return request.param
 
@@ -306,11 +305,8 @@ def test_facade_private_and_public_signatures_and_bound_clock_match():
         ),
     }
     for name, names in expected.items():
-        left = inspect.signature(getattr(legacy, name))
-        right = inspect.signature(getattr(canonical, name))
-        assert left == right
-        assert tuple(left.parameters) == names
+        assert tuple(inspect.signature(getattr(canonical, name)).parameters) == names
     signature = inspect.signature(canonical.lookup_website_identity)
     assert signature.parameters["deadline"].kind == inspect.Parameter.KEYWORD_ONLY
     assert signature.parameters["deadline"].default is None
-    assert signature.parameters["monotonic"].default is legacy.time.monotonic
+    assert signature.parameters["monotonic"].default is canonical.time.monotonic

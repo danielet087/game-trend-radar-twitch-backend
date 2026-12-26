@@ -18,7 +18,7 @@ from radar_backend.publication.twitch import (
     freeze_snapshot, input_revision, merge_frozen_snapshot, publish_snapshot,
 )
 from radar_backend.state import twitch_views_store as views
-from scripts.store_twitch_snapshot import store_snapshot
+from radar_backend.adapters.twitch_snapshot import store_snapshot
 from tests import database as fixtures
 from tests.test_backend_layers import MemoryInputs, request
 from tests.test_steam_twitch_pipeline import mapping_state

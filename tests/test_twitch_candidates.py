@@ -3,11 +3,11 @@ import json
 
 import pytest
 import requests
-from collectors.twitch_live import CollectionDeadlineExceeded, TwitchClient
-from collectors.twitch_newness import timestamp
-from collectors.twitch_audience import FollowerResolver
+from radar_backend.adapters.twitch_http import CollectionDeadlineExceeded, TwitchClient
+from radar_backend.adapters.twitch_newness import timestamp
+from radar_backend.adapters.twitch_audience import FollowerResolver
 
-from collectors.twitch_candidates import (
+from radar_backend.adapters.twitch_candidates import (
     IncompleteCollection, PageReader, REGISTRY_PATH, category_metrics, collect_candidates,
     load_verifications, release_hints, verification_for,
 )
@@ -493,7 +493,7 @@ def stub_hints(monkeypatch, dates, *, status="ok", checked_at=None):
             "first_release_date": dates[str(row["igdb_id"])],
             "confirms_twitch_new_badge": False,
         } for row in games if str(row["igdb_id"]) in dates}, status
-    monkeypatch.setattr("collectors.twitch_candidates.release_hints", hints)
+    monkeypatch.setattr("radar_backend.adapters.twitch_candidates.release_hints", hints)
     return batches
 
 
@@ -641,7 +641,7 @@ def test_crossing_thirty_days_during_census_preserves_prefilter_evaluation(tmp_p
         @classmethod
         def now(cls, tz=None):
             return clock[0]
-    monkeypatch.setattr("collectors.twitch_candidates.datetime", Clock)
+    monkeypatch.setattr("radar_backend.adapters.twitch_candidates.datetime", Clock)
     client = FakeClient([("games/top", page([game(1, "101")])), ("streams", page([stream(1, 10, 8000)]))])
     original_get = client.get
     def advancing_get(endpoint, **kwargs):

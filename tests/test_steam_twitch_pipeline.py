@@ -12,7 +12,7 @@ from radar_core.storage.sql import StorageError
 from radar_backend.adapters import database_inputs
 from scripts import load_twitch_tracking as loader
 from tests import database as fixtures
-from scripts.store_twitch_snapshot import merge_mapping_state, merge_tracking_state, store_snapshot
+from radar_backend.adapters.twitch_snapshot import merge_mapping_state, merge_tracking_state, store_snapshot
 from tests.test_twitch_tracking_storage import tracking_state, tracked_snapshot
 
 
@@ -24,7 +24,7 @@ def steam_catalog():
 
 
 def mapping_state(appid="100", at="2026-09-28T17:17:00Z", *, game_id="1"):
-    from collectors.steam_twitch_mapping import METHOD, normalize_steam_catalog
+    from radar_backend.adapters.steam_twitch_mapping import METHOD, normalize_steam_catalog
 
     steam = normalize_steam_catalog(steam_catalog(), datetime(2026, 9, 28, tzinfo=timezone.utc))[0]
     steam["steam_appid"] = appid

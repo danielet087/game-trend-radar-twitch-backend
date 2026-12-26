@@ -127,7 +127,7 @@ def test_pure_stream_rules_fail_incomplete_measurements(change):
 
 
 @pytest.mark.parametrize(
-    "module_name", ["collectors.twitch_candidates", "radar_backend.adapters.twitch_candidates"]
+    "module_name", ["radar_backend.adapters.twitch_candidates"]
 )
 @pytest.mark.parametrize(
     "response",
@@ -155,7 +155,7 @@ def test_page_reader_rejects_malformed_pages_after_counting_request(module_name,
 
 
 @pytest.mark.parametrize(
-    "module_name", ["collectors.twitch_candidates", "radar_backend.adapters.twitch_candidates"]
+    "module_name", ["radar_backend.adapters.twitch_candidates"]
 )
 def test_page_reader_current_error_ports_and_self_fields(module_name, monkeypatch):
     owner = importlib.import_module(module_name)
@@ -180,7 +180,7 @@ def test_page_reader_current_error_ports_and_self_fields(module_name, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "module_name", ["collectors.twitch_candidates", "radar_backend.adapters.twitch_candidates"]
+    "module_name", ["radar_backend.adapters.twitch_candidates"]
 )
 def test_category_uses_real_start_finish_and_current_clock_callback(module_name, monkeypatch):
     owner = importlib.import_module(module_name)
@@ -236,7 +236,7 @@ def test_igdb_shape_preserves_unknown_boolean_and_exact_date_boundary(payload, e
 
 
 @pytest.mark.parametrize(
-    "module_name", ["collectors.twitch_candidates", "radar_backend.adapters.twitch_candidates"]
+    "module_name", ["radar_backend.adapters.twitch_candidates"]
 )
 def test_igdb_transport_retains_partial_rows_and_request_finally_stamp(module_name, caplog):
     owner = importlib.import_module(module_name)
@@ -271,7 +271,7 @@ def test_igdb_transport_retains_partial_rows_and_request_finally_stamp(module_na
 
 
 @pytest.mark.parametrize(
-    "module_name", ["collectors.twitch_candidates", "radar_backend.adapters.twitch_candidates"]
+    "module_name", ["radar_backend.adapters.twitch_candidates"]
 )
 def test_collect_passes_current_metrics_registry_hints_and_tracking_ports(
     module_name, tmp_path, monkeypatch

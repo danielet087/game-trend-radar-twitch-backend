@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from collectors.twitch_audience import attach_filtered_audience
-from collectors.twitch_candidates import category_metrics, PageReader
+from radar_backend.adapters.twitch_audience import attach_filtered_audience
+from radar_backend.adapters.twitch_candidates import category_metrics, PageReader
 from radar_backend.domain.twitch_audience import audience_detail
 from radar_backend.state.twitch_series import project_series
-from scripts.store_twitch_snapshot import store_snapshot
+from radar_backend.adapters.twitch_snapshot import store_snapshot
 from tests.test_twitch_audience import resolver
 from tests.test_twitch_candidates import FakeClient, page, stream
 from tests.test_twitch_tracking_storage import tracked_snapshot

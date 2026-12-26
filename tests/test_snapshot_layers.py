@@ -4,22 +4,17 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import inspect
 import json
-from pathlib import Path
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
 
 from radar_backend.adapters import twitch_snapshot as canonical
 from radar_backend.domain import twitch_snapshot as rules
-from radar_backend.jobs import store_twitch_snapshot as canonical_job
-from scripts import store_twitch_snapshot as legacy
 from tests.test_twitch_history import scheduled_snapshot, snapshot
 from tests.test_twitch_tracking_storage import tracking_state
 
 
-APIS = [pytest.param(canonical, id="canonical"), pytest.param(legacy, id="legacy")]
+APIS = [pytest.param(canonical, id="canonical")]
 
 
 def audience(*, eligible=1, unknown=0, middle=20):
@@ -486,81 +481,3 @@ def test_latest_projection_does_not_introduce_optional_registries():
         "steam_mapping_state",
         "steam_discovery_state",
     }.intersection(projected)
-
-
-@pytest.mark.parametrize(
-    "job",
-    [pytest.param(canonical_job, id="canonical"), pytest.param(legacy, id="legacy")],
-)
-def test_job_main_uses_current_store_function_and_real_json_input(
-    job, monkeypatch, capsys, tmp_path
-):
-    source = tmp_path / "snapshot.json"
-    payload = snapshot()
-    source.write_text(json.dumps(payload), encoding="utf-8")
-    destination = tmp_path / "frontend"
-    received = []
-    monkeypatch.setattr(
-        job,
-        "store_snapshot",
-        lambda value, path: received.append((value, path)) or "fixture/history.json",
-    )
-    monkeypatch.setattr(sys, "argv", ["snapshot", str(source), str(destination)])
-    job.main()
-    assert received == [(payload, destination)]
-    assert capsys.readouterr().out == "fixture/history.json\n"
-    assert not destination.exists()
-
-
-@pytest.mark.parametrize(
-    "module",
-    ["radar_backend.jobs.store_twitch_snapshot", "scripts.store_twitch_snapshot"],
-)
-def test_snapshot_cli_help_requires_no_credentials(module):
-    process = subprocess.run(
-        [sys.executable, "-m", module, "--help"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "snapshot frontend" in process.stdout
-    assert not process.stderr
-
-
-def test_canonical_snapshot_runs_with_legacy_modules_blocked(tmp_path):
-    source = tmp_path / "snapshot.json"
-    source.write_text(json.dumps(full_payload()), encoding="utf-8")
-    destination = tmp_path / "frontend"
-    code = """
-import importlib.abc
-import sys
-
-blocked = {'collectors.twitch_candidates', 'collectors.twitch_audience',
-           'collectors.twitch_tracking', 'collectors.twitch_newness', 'collectors.twitch_live',
-           'collectors.steam_twitch_mapping', 'collectors.twitch_steam_discovery',
-           'collectors.twitch_steam_website_identity', 'scripts.store_twitch_snapshot',
-           'scripts.load_twitch_tracking'}
-class BlockLegacy(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname in blocked:
-            raise AssertionError('Legacy owner imported: ' + fullname)
-sys.meta_path.insert(0, BlockLegacy())
-from radar_backend.jobs.store_twitch_snapshot import main
-sys.argv = ['snapshot', sys.argv[1], sys.argv[2]]
-main()
-assert not blocked.intersection(sys.modules)
-"""
-    process = subprocess.run(
-        [sys.executable, "-c", code, str(source), str(destination)],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    relative = "data/twitch_history/2026-09-29.json"
-    assert process.stdout == relative + "\n"
-    assert not process.stderr
-    latest = json.loads((destination / "data/twitch_live.json").read_text())
-    receipt = json.loads((destination / canonical.STATUS_PATH).read_text())
-    assert latest["coverage"]["collection_complete"] is True
-    assert receipt["history_path"] == relative
-    assert receipt["observed_slot"] == "2026-09-28T16:00:00Z"

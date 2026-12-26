@@ -208,17 +208,17 @@ def test_deadline_tie_preserves_collection_reason_and_skips_sleep(tmp_path):
     assert sleeps == [] and client.requests == []
 
 
-def test_success_after_failure_resets_streak_and_checkpoint_50_keeps_fresh_successes(tmp_path):
+def test_success_after_failure_resets_streak_and_checkpoint_200_keeps_fresh_successes(tmp_path):
     resolver, client = lookup(
-        tmp_path, [requests.Timeout("private-token")] + [2001] * 50, monotonic=lambda: 5
+        tmp_path, [requests.Timeout("private-token")] + [2001] * 200, monotonic=lambda: 5
     )
     assert resolver.resolve("1") is None
-    for user in range(2, 52):
+    for user in range(2, 202):
         assert resolver.resolve(str(user)) == 2001
     assert resolver.failures == 1 and resolver.consecutive_failures == 0
-    assert resolver.successes == 50 and resolver.checkpoints_saved == 1
+    assert resolver.successes == 200 and resolver.checkpoints_saved == 1
     saved = fixtures.followers()
-    assert len(saved) == 50 and "1" not in saved
+    assert len(saved) == 200 and "1" not in saved
     assert client._last_request_at == 5
 
 
@@ -267,19 +267,19 @@ class WorkerSession:
 @pytest.mark.parametrize("concurrency", [1, 4])
 def test_a_busy_checkpoint_stops_checkpoints_but_not_the_lookups(tmp_path, monkeypatch, concurrency):
     """2026-12-03 03:05 Taipei: a checkpoint waited for the daily backup's lease and ended the collection."""
-    resolver, client = lookup(tmp_path, [2001] * 120, concurrency=concurrency, parallel_start_spacing=0)
+    resolver, client = lookup(tmp_path, [2001] * 450, concurrency=concurrency, parallel_start_spacing=0)
     monkeypatch.setattr(audience.requests, "Session", lambda: WorkerSession(client))
     backup = fixtures.BackupHoldsLease(primary.client())
-    users = [str(user) for user in range(1, 121)]
+    users = [str(user) for user in range(1, 451)]
     resolver.prefetch(users)
-    assert [resolver.resolve(user) for user in users] == [2001] * 120
-    # The checkpoint at 50 waited once (180 seconds) and gave up; the one at 100 was not tried.
-    assert (resolver.successes, resolver.checkpoints_saved, resolver.checkpoints_stopped) == (120, 0, True)
-    assert backup.waited == 180 and resolver.stop_reason is None and len(client.requests) == 120
+    assert [resolver.resolve(user) for user in users] == [2001] * 450
+    # The checkpoint at 200 waited once (180 seconds) and gave up; the one at 400 was not tried.
+    assert (resolver.successes, resolver.checkpoints_saved, resolver.checkpoints_stopped) == (450, 0, True)
+    assert backup.waited == 180 and resolver.stop_reason is None and len(client.requests) == 450
     # The final save is still tried; once the backup is done it keeps every total.
     backup.release()
     assert fixtures.followers() is None
-    assert resolver.save() is True and len(fixtures.followers()) == 120
+    assert resolver.save() is True and len(fixtures.followers()) == 450
 
 
 def test_a_busy_database_at_the_start_means_an_empty_cache_not_a_failed_collection(tmp_path, caplog):
@@ -378,7 +378,7 @@ def test_a_missing_cache_document_is_the_first_use(tmp_path):
 
 
 def test_legacy_resolver_uses_patched_runtime_helpers_after_construction(tmp_path, monkeypatch):
-    from collectors import twitch_audience as legacy
+    from radar_backend.adapters import twitch_audience as legacy
 
     client = Client([2001])
     resolver = legacy.FollowerResolver(client, utcnow=lambda: NOW)
@@ -391,7 +391,7 @@ def test_legacy_resolver_uses_patched_runtime_helpers_after_construction(tmp_pat
 
 
 def test_legacy_filtered_metrics_reads_threshold_after_resolver_changes_it(monkeypatch):
-    from collectors import twitch_audience as legacy
+    from radar_backend.adapters import twitch_audience as legacy
 
     def resolve(user):
         monkeypatch.setattr(legacy, "MIN_FOLLOWERS", 3000)

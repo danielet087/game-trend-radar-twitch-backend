@@ -17,10 +17,7 @@ NOW = datetime(2026, 10, 1, 8, tzinfo=timezone.utc)
 
 
 @pytest.fixture(
-    params=[
-        "collectors.steam_twitch_mapping",
-        "radar_backend.adapters.steam_twitch_mapping",
-    ]
+    params=["radar_backend.adapters.steam_twitch_mapping"]
 )
 def owner(request):
     return importlib.import_module(request.param)

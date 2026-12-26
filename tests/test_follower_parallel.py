@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from collectors import twitch_audience as facade
+from radar_backend.adapters import twitch_audience as facade
 from radar_backend.adapters import twitch_audience as adapter
 from radar_backend.jobs.twitch_cli import build_parser
 from tests.test_twitch_audience import NOW, Response, record, save_cache

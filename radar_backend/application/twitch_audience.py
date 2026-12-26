@@ -289,12 +289,14 @@ class FollowerResolver:
             self._checkpoint()
 
     def _checkpoint(self) -> None:
-        """Save every 50 new totals, so a stopped collection keeps them.
+        """Save every 200 new totals, so a stopped collection keeps them.
+
+        Each save takes the shared database lease, which every other job waits for.
 
         A save that did not go through (the database was busy) can take minutes;
         the rest of this collection skips checkpoints and tries the final save.
         """
-        if self.successes % 50 or self.checkpoints_stopped:
+        if self.successes % 200 or self.checkpoints_stopped:
             return
         if self.save():
             self.checkpoints_saved += 1
